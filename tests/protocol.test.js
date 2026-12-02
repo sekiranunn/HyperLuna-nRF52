@@ -294,17 +294,70 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   await storeG.rescanReceiverAfh();
   assert.equal(batteryDuringRescan, 0, 'guard() allowed concurrent HID traffic during quiet rescan!');
 
+  // 1. op=12 rejection (0xA2): MUST abort BEFORE sending 0x85/0x02, preserve hop table, offer explicit force rescan
+  const scanCountBeforeAbort = devGuard.receiverAfh.scanCount;
+  const tableBeforeAbort = [...storeG.state.receiverAfh.chTable];
+  let abortedRescanSent = 0;
   devGuard.sendFeatureReport = async (id, p) => {
     if (p[5] === 0x7e && p[9] === 12) {
       devGuard.reply.fill(0);
       devGuard.reply.set([0xa2, 0, 2, 0, 1, 0x7e]);
       return;
     }
+    if (p[2] === 1 && p[5] === 0x85 && p[6] === 2) abortedRescanSent++;
     return origSendG(id, p);
   };
   await storeG.rescanReceiverAfh();
-  assert.match(storeG.state.message, /未进入静默/);
+  assert.equal(abortedRescanSent, 0, 'op=12 0xA2 rejection must abort BEFORE sending 0x85/0x02!');
+  assert.equal(devGuard.receiverAfh.scanCount, scanCountBeforeAbort);
+  assert.deepEqual(storeG.state.receiverAfh.chTable, tableBeforeAbort);
+  assert.equal(storeG.state.receiverRescanNeedsForce, true);
+  assert.match(storeG.state.message, /已中止扫频/);
 
+  // 1b. op=12 timeout (RequestTimeout): MUST abort BEFORE sending 0x85/0x02 and preserve hop table
+  storeG.state.receiverRescanNeedsForce = false;
+  devGuard.sendFeatureReport = async (id, p) => {
+    if (p[5] === 0x7e && p[9] === 12) {
+      devGuard.reply.fill(0);
+      return;
+    }
+    if (p[2] === 1 && p[5] === 0x85 && p[6] === 2) abortedRescanSent++;
+    return origSendG(id, p);
+  };
+  await storeG.rescanReceiverAfh();
+  assert.equal(abortedRescanSent, 0, 'op=12 RequestTimeout must abort BEFORE sending 0x85/0x02!');
+  assert.equal(devGuard.receiverAfh.scanCount, scanCountBeforeAbort);
+  assert.equal(storeG.state.receiverRescanNeedsForce, true);
+  assert.match(storeG.state.message, /已中止扫频/);
+
+  // 2. op=12 slow start (> 135 ms): MUST abort BEFORE sending 0x85/0x02 and preserve hop table
+  devGuard.sendFeatureReport = async (id, p) => {
+    if (p[5] === 0x7e && p[9] === 12) {
+      await new Promise(r => setTimeout(r, 120));
+    }
+    if (p[2] === 1 && p[5] === 0x85 && p[6] === 2) abortedRescanSent++;
+    return origSendG(id, p);
+  };
+  await storeG.rescanReceiverAfh();
+  assert.equal(abortedRescanSent, 0, 'Quiet window starting > 135 ms late must abort BEFORE sending 0x85/0x02!');
+  assert.equal(devGuard.receiverAfh.scanCount, scanCountBeforeAbort);
+  assert.equal(storeG.state.receiverRescanNeedsForce, true);
+  assert.match(storeG.state.message, /启动耗时过长/);
+
+  // 3. Explicit forced rescan skips op=12, updates hop table, marks quality='forced', clears needsForce
+  let forcedOp12Sent = 0;
+  devGuard.sendFeatureReport = async (id, p) => {
+    if (p[5] === 0x7e && p[9] === 12) forcedOp12Sent++;
+    return origSendG(id, p);
+  };
+  await storeG.rescanReceiverAfh({force: true});
+  assert.equal(forcedOp12Sent, 0, 'Forced standard rescan must skip op=12!');
+  assert.equal(devGuard.receiverAfh.scanCount, scanCountBeforeAbort + 1);
+  assert.equal(storeG.state.receiverRescanQuality, 'forced');
+  assert.equal(storeG.state.receiverRescanNeedsForce, false);
+  assert.match(storeG.state.message, /强制普通/);
+
+  // 4. Armed in time but sweep ends > 515 ms: new table already applied, honestly marked unconfirmed
   devGuard.sendFeatureReport = async (id, p) => {
     if (p[2] === 1 && p[5] === 0x85 && p[6] === 2) {
       await new Promise(r => setTimeout(r, 520));
@@ -312,7 +365,8 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
     return origSendG(id, p);
   };
   await storeG.rescanReceiverAfh();
-  assert.match(storeG.state.message, /可能已超时/);
+  assert.equal(storeG.state.receiverRescanQuality, 'unconfirmed');
+  assert.match(storeG.state.message, /未确认纯净/);
 
   // optical exclusivity + cached 3s chTable mismatch & generation alignment + u16 rollover
   devGuard.sendFeatureReport = origSendG;
@@ -338,6 +392,7 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   devGuard.receiverAfh.crcErrCount = 65535;
   await storeG.readReceiverLinkQuality();
   assert.equal(afReads, 1, 'Autonomous scanCount change did not trigger full AF spectrum refresh!');
+  assert.equal(storeG.state.receiverRescanQuality, null, 'Autonomous scanCount change must clear stale manual rescan quality tag!');
   assert.equal(storeG.state.receiverAfh.scanCount, devGuard.receiverAfh.scanCount);
   assert.deepEqual(storeG.state.receiverAfh.chTable, [2474, 2450, 2424, 2404, 2462]);
   devGuard.receiverAfh.chTable = [72, 50, 24, 4, 62];
@@ -345,6 +400,11 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   await storeG.readReceiverLinkQuality();
   assert.equal(afReads, 2, 'Cached 3s chTable change without scanCount bump did not refresh AF!');
   assert.equal(storeG.state.receiverAfh.chTable[0], 2472);
+  // Zero-packet interval -> receiverLqCrcRatePct must be null (no sample), NOT 0%!
+  await new Promise(r => setTimeout(r, 220));
+  await storeG.readReceiverLinkQuality();
+  assert.equal(storeG.state.receiverLqRateHz, 0);
+  assert.equal(storeG.state.receiverLqCrcRatePct, null, 'Zero-packet window must report null CRC rate (no sample), not 0%!');
   await new Promise(r => setTimeout(r, 220));
   devGuard.receiverAfh.rxOkCount += 100;
   devGuard.receiverAfh.crcErrCount = 1;

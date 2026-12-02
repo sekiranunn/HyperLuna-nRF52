@@ -70,11 +70,16 @@ const floorAndPeak = computed(() => {
   return {floor, peak};
 });
 
+const activeSlotIdx = computed(() => {
+  if (!isLinked.value || !genAligned.value || !afh.value) return null;
+  const idx = lq.value ? lq.value.chIdx : afh.value.chIdx;
+  return Number.isInteger(idx) && idx >= 0 && idx < 5 ? idx : null;
+});
+
 const activeLinkDbm = computed(() => {
-  if (!hasAfh.value || !lq.value) return null;
-  if (lq.value.emaDbm !== null) return lq.value.emaDbm;
-  if (lq.value.lastDbm !== null) return lq.value.lastDbm;
-  return null;
+  if (!hasAfh.value || !lq.value || !isLinked.value || activeSlotIdx.value === null) return null;
+  const v = lq.value.slotDbm?.[activeSlotIdx.value];
+  return v !== null && v !== undefined ? v : null;
 });
 
 const activeSnrDb = computed(() => {
@@ -84,19 +89,33 @@ const activeSnrDb = computed(() => {
   return Math.round(activeLinkDbm.value - noise);
 });
 
+function formatDbm(v) {
+  if (v === null || v === undefined) return '—';
+  return `${Number.isInteger(v) ? v : v.toFixed(1)} dBm`;
+}
+
+function formatSignedDb(v) {
+  if (v === null || v === undefined) return '—';
+  return `${v >= 0 ? '+' : ''}${v} dB`;
+}
+
 const crcSummary = computed(() => {
   if (!hasAfh.value || !lq.value) return {text: '—', warn: false};
   const err = lq.value.crcErrCount || 0;
-  const deltaPct = props.store.state.receiverLqCrcRatePct;
-  if (autoPoll.value && deltaPct !== null && deltaPct !== undefined) {
-    if (!err && deltaPct === 0) return {text: '0', warn: false};
+  if (autoPoll.value) {
+    const deltaPct = props.store.state.receiverLqCrcRatePct;
+    if (deltaPct === null || deltaPct === undefined) {
+      return {text: `${err} (${props.store.t('无样本')})`, warn: false};
+    }
+    if (!err && deltaPct === 0) return {text: '0 (0.00%)', warn: false};
     return {
       text: `${err} (${deltaPct > 0 && deltaPct < 0.01 ? '<0.01' : deltaPct.toFixed(2)}%)`,
       warn: deltaPct >= 1
     };
   }
   const total = err + (lq.value.rxOkCount || 0);
-  if (!err || !total) return {text: String(err), warn: false};
+  if (!total) return {text: `${err} (${props.store.t('无样本')})`, warn: false};
+  if (!err) return {text: '0', warn: false};
   const pct = (err / total) * 100;
   return {
     text: `${err} (${pct < 0.01 ? '<0.01' : pct.toFixed(2)}%)`,
@@ -113,17 +132,26 @@ function formatCompactCount(n) {
 
 const rfRateText = computed(() => {
   if (!hasAfh.value || !lq.value) return '—';
-  const hz = props.store.state.receiverLqRateHz;
-  if (hz !== null && hz !== undefined && autoPoll.value) {
-    return `${hz.toLocaleString()} Hz`;
+  if (autoPoll.value) {
+    const hz = props.store.state.receiverLqRateHz;
+    return hz !== null && hz !== undefined ? `${hz.toLocaleString()} Hz` : '—';
   }
   return formatCompactCount(lq.value.rxOkCount);
 });
 
-const lastReadText = computed(() => {
-  const ts = Math.max(props.store.state.receiverLqAt || 0, props.store.state.receiverAfhAt || 0);
+function formatClock(ts) {
   if (!ts) return '—';
-  return new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+  return new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
+}
+
+const afhReadText = computed(() => formatClock(props.store.state.receiverAfhAt));
+const lqReadText = computed(() => formatClock(props.store.state.receiverLqAt));
+const rescanQualityTag = computed(() => {
+  const q = props.store.state.receiverRescanQuality;
+  if (q === 'confirmed') return 'QUIET OK';
+  if (q === 'unconfirmed') return 'QUIET ?';
+  if (q === 'forced') return 'FORCED';
+  return '';
 });
 
 // SVG chart geometry: 38 channels across 2404..2478 MHz, Y-axis -100..-30 dBm
@@ -190,9 +218,8 @@ const bars = computed(() => {
     const h = Math.max(3, PAD_T + PLOT_H - y);
     const cx = PAD_L + (i + 0.5) * stepW;
     let linkDbm = null;
-    if (genAligned.value) {
-      if (isActive && activeLinkDbm.value !== null) linkDbm = activeLinkDbm.value;
-      else if (slot !== null && slotDbm[slot] !== null && slotDbm[slot] !== undefined) linkDbm = slotDbm[slot];
+    if (genAligned.value && slot !== null && slotDbm[slot] !== null && slotDbm[slot] !== undefined) {
+      linkDbm = slotDbm[slot];
     }
     const linkY = linkDbm !== null ? yForDbm(linkDbm) : null;
     const snrDb = linkDbm !== null ? Math.round(linkDbm - row.dbm) : null;
@@ -259,7 +286,7 @@ const anyBusy = computed(() => (
         <div class="spec-item tip-left">
           <div class="spec-k">HOPS</div>
           <div class="spec-v">{{ hasAfh ? afh.hopCount : '—' }}</div>
-          <span class="swiss-tip" role="tooltip">{{ store.t('接收器上电以来的跳频计数') }}</span>
+          <span class="swiss-tip" role="tooltip">{{ store.t('已恢复或尚待归类的 3 ms 断包超时计数') }}</span>
         </div>
         <div class="spec-item tip-right">
           <div class="spec-k">SCANS</div>
@@ -271,44 +298,44 @@ const anyBusy = computed(() => (
         <div class="spec-item tip-left">
           <div class="spec-k">FLOOR</div>
           <div class="spec-v">{{ hasAfh && floorAndPeak.floor !== null ? `${floorAndPeak.floor} dBm` : '—' }}</div>
-          <span class="swiss-tip" role="tooltip">{{ store.t('上次扫频的环境底噪强度，越低越好') }}</span>
+          <span class="swiss-tip" role="tooltip">{{ store.t('上次扫频 38 信道截尾功率分数的最低值，越低越好') }}</span>
         </div>
         <div class="spec-item tip-right">
           <div class="spec-k">PEAK</div>
           <div :class="['spec-v', {danger: hasAfh && floorAndPeak.peak >= -70}]">
             {{ hasAfh && floorAndPeak.peak !== null ? `${floorAndPeak.peak} dBm` : '—' }}
           </div>
-          <span class="swiss-tip" role="tooltip">{{ store.t('上次扫频的干扰峰值强度（≥ -70 dBm 为强干扰）') }}</span>
+          <span class="swiss-tip" role="tooltip">{{ store.t('上次扫频 38 信道截尾功率分数的最高值（≥ -70 dBm 为强干扰）') }}</span>
         </div>
         <template v-if="hasAfh">
           <div class="spec-item tip-left">
             <div class="spec-k">LINK</div>
             <div :class="['spec-v', {cobalt: activeLinkDbm !== null && activeLinkDbm > -70, danger: activeLinkDbm !== null && activeLinkDbm <= -78}]">
-              {{ activeLinkDbm !== null ? `${activeLinkDbm.toFixed(1)} dBm` : '—' }}
+              {{ formatDbm(activeLinkDbm) }}
             </div>
-            <span class="swiss-tip" role="tooltip">{{ store.t('鼠标信号接收强度（均值）') }}</span>
+            <span class="swiss-tip" role="tooltip">{{ store.t('当前驻留槽位的鼠标接收信号强度') }}</span>
           </div>
           <div class="spec-item tip-right">
-            <div class="spec-k">SNR</div>
+            <div class="spec-k">MARGIN</div>
             <div :class="['spec-v', {danger: activeSnrDb !== null && activeSnrDb < 15}]">
-              {{ activeSnrDb !== null ? `+${activeSnrDb} dB` : '—' }}
+              {{ formatSignedDb(activeSnrDb) }}
             </div>
-            <span class="swiss-tip" role="tooltip">{{ store.t('当前信道信噪比（鼠标信号减去环境底噪，越大越好）') }}</span>
+            <span class="swiss-tip" role="tooltip">{{ store.t('链路 RSSI 减去上次扫频环境分数（非实时同帧 SINR）') }}</span>
           </div>
           <div class="spec-item tip-left">
             <div class="spec-k">CRC ERR</div>
             <div :class="['spec-v', {danger: crcSummary.warn}]">{{ crcSummary.text }}</div>
             <span class="swiss-tip" role="tooltip">
               {{ store.t(autoPoll
-                ? '接收器上电以来的硬件 CRC-16 失败帧数与实时误码率'
-                : '接收器上电以来的硬件 CRC-16 失败帧数与累计误码率') }}
+                ? '累计硬件 CRC-16 失败帧数与当前窗口误码率（仅统计已同步帧，完全失听不计入）'
+                : '累计硬件 CRC-16 失败帧数与累计误码率（仅统计已同步帧）') }}
             </span>
           </div>
           <div class="spec-item tip-right">
-            <div class="spec-k">{{ autoPoll ? 'RF RATE' : 'RX PKTS' }}</div>
+            <div class="spec-k">{{ autoPoll ? 'RX RATE' : 'RX PKTS' }}</div>
             <div class="spec-v">{{ rfRateText }}</div>
             <span class="swiss-tip" role="tooltip">
-              {{ store.t(autoPoll ? '当前无线有效帧接收速率' : '接收器上电以来的有效无线帧数') }}
+              {{ store.t(autoPoll ? '最近轮询窗口的有效接收包率（含保活包，非纯运动回报率）' : '接收器上电以来的有效接收帧数') }}
             </span>
           </div>
         </template>
@@ -348,8 +375,8 @@ const anyBusy = computed(() => (
       <!-- Bottom Snapshot, Rescan & Reset Controls -->
       <div class="rf-footer">
         <div class="meta-line tabular">
-          <span>{{ isStale ? 'CACHED' : hasAfh && autoPoll ? 'LIVE' : 'SNAPSHOT' }}</span>
-          <span>{{ hasAfh ? lastReadText : '—' }}</span>
+          <span>{{ isStale ? 'CACHED' : hasAfh && autoPoll ? 'LQ LIVE' : 'SNAPSHOT' }}<template v-if="rescanQualityTag"> · {{ rescanQualityTag }}</template></span>
+          <span>{{ hasAfh ? (autoPoll ? `AF ${afhReadText} · LQ ${lqReadText}` : afhReadText) : '—' }}</span>
         </div>
         <div class="rf-act-row">
           <button
@@ -379,6 +406,14 @@ const anyBusy = computed(() => (
             @click="store.resetReceiverCounters()"
           >{{ store.t('清零计数') }}</button>
         </div>
+        <div v-if="hasAfh && store.state.receiverRescanNeedsForce" class="rf-force-row">
+          <button
+            class="sbtn sbtn-sm sbtn-danger-ghost"
+            type="button"
+            :disabled="anyBusy"
+            @click="store.rescanReceiverAfh({force: true})"
+          >{{ store.t('强制普通扫频（未静默）') }}</button>
+        </div>
       </div>
     </aside>
 
@@ -402,9 +437,9 @@ const anyBusy = computed(() => (
           </template>
           <template v-if="inspectedBar.linkDbm !== null">
             <span class="ins-sep">/</span>
-            <span class="ins-slot cobalt">LINK {{ inspectedBar.linkDbm.toFixed(1) }} dBm</span>
+            <span class="ins-slot cobalt">LINK {{ formatDbm(inspectedBar.linkDbm) }}</span>
             <span class="ins-sep">/</span>
-            <span class="ins-wifi">SNR +{{ inspectedBar.snrDb }} dB</span>
+            <span class="ins-wifi">MARGIN {{ formatSignedDb(inspectedBar.snrDb) }}</span>
           </template>
         </div>
       </div>
@@ -568,7 +603,7 @@ const anyBusy = computed(() => (
             <span class="leg-item"><i class="leg-diamond"></i>{{ store.t('鼠标信号强度') }}</span>
           </div>
           <span class="foot-note">
-            {{ store.t('频谱在开机或重连时自动更新') }}
+            {{ store.t('频谱在开机、断联空闲 3 秒后或手动扫频时更新') }}
           </span>
         </div>
       </template>
@@ -787,6 +822,8 @@ const anyBusy = computed(() => (
 .meta-line {
   display: flex;
   justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -804,6 +841,21 @@ const anyBusy = computed(() => (
 
 .rf-act-sub {
   margin-top: 0;
+}
+
+.rf-force-row {
+  display: grid;
+  grid-template-columns: 1fr;
+}
+
+.sbtn-danger-ghost {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.sbtn-danger-ghost:hover:not(:disabled) {
+  background: var(--danger);
+  color: #ffffff;
 }
 
 /* Right Open Swiss Analyzer */

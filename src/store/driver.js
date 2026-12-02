@@ -110,6 +110,11 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
   let lastSource = null;
   let admittedDevice = null;
   let lastLqSample = null;
+  const monoNow = () => (
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now()
+  );
 
   const requireAccess = () => {
     if (!(admittedDevice?.opened && isLuna33(admittedDevice))) throw Error('请先连接 LUNAFURY LUNA33');
@@ -150,6 +155,8 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
     receiverLqRateHz: null,
     receiverLqCrcRatePct: null,
     receiverRescanBusy: false,
+    receiverRescanQuality: null,
+    receiverRescanNeedsForce: false,
     opticalDiag: null,
     opticalDiagAt: 0,
     opticalDiagBusy: false,
@@ -519,6 +526,8 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
     state.receiverAfh = transport.target === 2 ? await client.receiverAfh() : null;
     state.receiverAfhAt = state.receiverAfh ? Date.now() : 0;
     state.receiverAfhStale = false;
+    state.receiverRescanQuality = null;
+    state.receiverRescanNeedsForce = false;
     lastLqSample = null;
     state.receiverLqRateHz = null;
     state.receiverLqCrcRatePct = null;
@@ -614,6 +623,8 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
     state.receiverLqRateHz = null;
     state.receiverLqCrcRatePct = null;
     state.receiverRescanBusy = false;
+    state.receiverRescanQuality = null;
+    state.receiverRescanNeedsForce = false;
     lastLqSample = null;
     state.opticalDiag = null;
     state.opticalDiagAt = 0;
@@ -641,9 +652,14 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       setBase(await client.read(state.slot));
       setRuntime(await client.runtimeStatus());
       if (state.transportTarget === 2) {
+        const prevScanCount = state.receiverAfh?.scanCount;
         state.receiverAfh = await client.receiverAfh();
         state.receiverAfhAt = state.receiverAfh ? Date.now() : 0;
         state.receiverAfhStale = false;
+        if (!state.receiverAfh || state.receiverAfh.scanCount !== prevScanCount) {
+          state.receiverRescanQuality = null;
+        }
+        state.receiverRescanNeedsForce = false;
         applyLinkQuality(state.receiverAfh ? await client.receiverLinkQuality() : null);
       }
       if (state.runtime?.save === 3 && state.runtime.attempts >= 3) {
@@ -654,9 +670,10 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
   }
 
   function applyLinkQuality(lq) {
-    const now = Date.now();
+    const wallNow = Date.now();
+    const nowMono = monoNow();
     state.receiverLq = lq;
-    state.receiverLqAt = lq ? now : 0;
+    state.receiverLqAt = lq ? wallNow : 0;
     if (!lq) {
       lastLqSample = null;
       state.receiverLqRateHz = null;
@@ -672,8 +689,8 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
         hopCount: lq.hopCount
       };
     }
-    if (lastLqSample && now > lastLqSample.at) {
-      const dt = (now - lastLqSample.at) / 1000;
+    if (lastLqSample && nowMono > lastLqSample.at) {
+      const dt = (nowMono - lastLqSample.at) / 1000;
       const dOk = (lq.rxOkCount - lastLqSample.rxOkCount) >>> 0;
       const dCrc = (lq.crcErrCount - lastLqSample.crcErrCount) & 0xffff;
       // Treat huge apparent jump (e.g. counter reset where new < old) as fresh baseline
@@ -684,10 +701,10 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       } else if (dt >= 0.2 && dt <= 10) {
         state.receiverLqRateHz = Math.round(dOk / dt);
         const dTotal = dOk + dCrc;
-        state.receiverLqCrcRatePct = dTotal > 0 ? (dCrc / dTotal) * 100 : 0;
+        state.receiverLqCrcRatePct = dTotal > 0 ? (dCrc / dTotal) * 100 : null;
       }
     }
-    lastLqSample = {at: now, rxOkCount: lq.rxOkCount, crcErrCount: lq.crcErrCount};
+    lastLqSample = {at: nowMono, rxOkCount: lq.rxOkCount, crcErrCount: lq.crcErrCount};
   }
 
   let receiverPollPromise = null;
@@ -717,9 +734,14 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
             if (afh.scanCount !== lq.scanCount) lq = await client.receiverLinkQuality();
           }
         }
+        const prevScanCount = state.receiverAfh?.scanCount;
         state.receiverAfh = afh;
         state.receiverAfhAt = afh ? Date.now() : 0;
         state.receiverAfhStale = false;
+        if (!afh || afh.scanCount !== prevScanCount) {
+          state.receiverRescanQuality = null;
+        }
+        state.receiverRescanNeedsForce = false;
         applyLinkQuality(lq);
         if (!silent) {
           notify(afh ? '已读取 2.4G 频谱快照' : '当前接收器不支持 2.4G 频谱遥测');
@@ -768,6 +790,9 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
             if (freshAfh.scanCount !== lq.scanCount) {
               lq = await client.receiverLinkQuality();
             }
+            if (freshAfh.scanCount !== state.receiverAfh.scanCount) {
+              state.receiverRescanQuality = null;
+            }
             state.receiverAfh = freshAfh;
             state.receiverAfhAt = Date.now();
             state.receiverAfhStale = false;
@@ -797,7 +822,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
     }
   }
 
-  async function rescanReceiverAfh() {
+  async function rescanReceiverAfh({force = false} = {}) {
     if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.opticalDiagBusy) return;
     if (!state.connected || state.transportTarget !== 2 || !client) return;
     state.receiverRescanBusy = true;
@@ -813,33 +838,44 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       // - Mouse wakes 525 ms AFTER receiving op=12 (earliest possible wake = sentAt + 525 ms)
       // Wait 35 ms AFTER op=12 reply so sweep starts strictly after latest silence entry,
       // AND require sweep finishes <= sentAt + 515 ms (strictly before earliest wake)!
+      // When linked and NOT explicitly forced, abort BEFORE sending 0x85/0x02 if op=12 fails,
+      // times out, or starts > 135 ms late so active mouse TX never pollutes the hop table.
       const QUIET_MS = 500;
       const QUIET_POST_REPLY_WAIT_MS = 35;
       const QUIET_LATEST_START_MS = 135;
       const QUIET_MAX_END_MS = 515;
-      let quietState = 'none';
+      let quietState = linked ? (force ? 'forced' : 'none') : 'idle';
       let quietSentAt = 0;
-      let startElapsed = 0;
-      if (linked) {
+      if (linked && !force) {
         try {
-          quietSentAt = Date.now();
+          quietSentAt = monoNow();
           await client.requestMouseQuietWindow(QUIET_MS);
           await sleep(QUIET_POST_REPLY_WAIT_MS);
-          startElapsed = Date.now() - quietSentAt;
-          quietState = startElapsed <= QUIET_LATEST_START_MS ? 'armed' : 'unconfirmed';
         } catch (error) {
           if (!(error instanceof RequestTimeout) && ![0xa2, 0xa3].includes(error?.status)) throw error;
-          quietState = 'rejected';
+          state.receiverRescanNeedsForce = true;
+          fail(Error('鼠标未进入静默窗口，已中止扫频以防自干扰；请稍候重试，或点击「强制普通扫频」'));
+          return;
         }
+        if (!state.connected || state.transportTarget !== 2 || !client) return;
+        const startElapsed = monoNow() - quietSentAt;
+        if (startElapsed > QUIET_LATEST_START_MS) {
+          state.receiverRescanNeedsForce = true;
+          fail(Error('静默窗口启动耗时过长，已中止扫频以防自干扰；请稍候重试，或点击「强制普通扫频」'));
+          return;
+        }
+        quietState = 'armed';
       }
       const afh = await client.rescanReceiverAfh();
       if (quietState === 'armed') {
-        const endElapsed = Date.now() - quietSentAt;
+        const endElapsed = monoNow() - quietSentAt;
         quietState = endElapsed <= QUIET_MAX_END_MS ? 'confirmed' : 'unconfirmed';
       }
       state.receiverAfh = afh;
       state.receiverAfhAt = afh ? Date.now() : 0;
       state.receiverAfhStale = false;
+      state.receiverRescanQuality = afh ? quietState : null;
+      state.receiverRescanNeedsForce = false;
       lastLqSample = null;
       state.receiverLqRateHz = null;
       state.receiverLqCrcRatePct = null;
@@ -853,6 +889,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
             if (alignedAfh) {
               state.receiverAfh = alignedAfh;
               state.receiverAfhAt = Date.now();
+              state.receiverRescanQuality = null;
             }
           }
           applyLinkQuality(postLq);
@@ -861,9 +898,9 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       if (quietState === 'confirmed') {
         notify('已完成鼠标静默与 2.4G 纯净全频段扫频，跳频表已更新');
       } else if (quietState === 'unconfirmed') {
-        notify('已完成 2.4G 全频段扫频（鼠标静默窗口可能已超时，建议重试以确保纯净）');
-      } else if (quietState === 'rejected') {
-        notify('鼠标未进入静默窗口，已完成普通 2.4G 全频段扫频并更新跳频表');
+        notify('已完成 2.4G 扫频并采用新跳频表（静默窗口可能已超时，未确认纯净）');
+      } else if (quietState === 'forced') {
+        notify('已完成强制普通 2.4G 全频段扫频并更新跳频表（未静默鼠标，可能含自身发包）');
       } else {
         notify('已完成 2.4G 全频段扫频并更新跳频表');
       }
