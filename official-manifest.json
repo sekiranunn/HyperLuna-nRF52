@@ -1,0 +1,30 @@
+{
+  "origin": "https://mouse.lunafury.games/",
+  "files": [
+    {
+      "path": "/favicon.ico",
+      "source": "https://mouse.lunafury.games/favicon.ico",
+      "size": 7417,
+      "sha256": "40a9876d186c9e7e4b49fa30ed121662ae9fd0ec50c5c45ce731a5b270fb3cee"
+    },
+    {
+      "path": "/css/fonts_hyperos_misans.css",
+      "source": "https://mouse.lunafury.games/css/fonts_hyperos_misans.css",
+      "size": 102585,
+      "sha256": "f54346f33e026f9897551264dba771601684c9e6c66658aa897acff313d0b6bf"
+    },
+    {
+      "path": "/img/mouseLine.ff2c2f85.png",
+      "source": "https://mouse.lunafury.games/img/mouseLine.ff2c2f85.png",
+      "size": 8870,
+      "sha256": "1611a3f15c621cb61a14cf5ce48f360b4d3a82c4ae974f255d9b795eca43558d"
+    },
+    {
+      "path": "/img/mouseLine_night.9b84629d.png",
+      "source": "https://mouse.lunafury.games/img/mouseLine_night.9b84629d.png",
+      "size": 9032,
+      "sha256": "ab5d2bb269bd823107d69cc098bb04c84b58ef4ca573f6953611513de7270c74"
+    }
+  ],
+  "errors": []
+}

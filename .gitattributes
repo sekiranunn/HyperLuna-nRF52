@@ -1,0 +1,5 @@
+* text=auto eol=lf
+official/** -text
+firmware/*.bin -text
+flasher/*.exe -text
+*.woff2 -text
