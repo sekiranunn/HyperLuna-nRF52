@@ -15,7 +15,11 @@ export function packet(command, payload, group = 1, target = 2) {
 }
 export function normalize(raw) {
   let bytes = raw instanceof DataView ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : new Uint8Array(raw);
-  if (bytes.length === 65 && bytes[0] === 0) bytes = bytes.subarray(1);
+  // Windows Chromium builds prior to kHidGetFeatureReportFix (e.g. Edge 117) return a 64-byte
+  // buffer whose byte 0 is the unstripped report ID 0x00 and byte 1 is the status byte (0xA1..0xA3).
+  if (bytes[0] === 0 && (bytes.length === 65 || (bytes.length === 64 && [0xa1, 0xa2, 0xa3].includes(bytes[1])))) {
+    bytes = bytes.subarray(1);
+  }
   if (bytes.length < 6 || bytes[3] > 58 || bytes.length < 6 + bytes[3]) throw Error('HID 响应不完整');
   return bytes.slice(0, 6 + bytes[3]);
 }

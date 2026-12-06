@@ -44,13 +44,78 @@ test('feature payload has 64 bytes, target and length, no duplicated report ID',
   assert.throws(() => packet(1, [256])); assert.throws(() => packet(1, new Array(59).fill(0)));
 });
 
-test('normalization handles DataView offsets and native leading report ID', () => {
+test('normalization handles DataView offsets, native 65-byte, and legacy Chromium 64-byte leading report ID', () => {
   const storage = Uint8Array.from([99, 0xa1, 0, 2, 1, 0, 0x85, 1, 88]);
   assert.deepEqual([...normalize(new DataView(storage.buffer, 1, 7))], [0xa1, 0, 2, 1, 0, 0x85, 1]);
   const native = new Uint8Array(65); native.set(storage.slice(1, 8), 1);
   assert.deepEqual([...normalize(native)], [0xa1, 0, 2, 1, 0, 0x85, 1]);
+  // Legacy Windows Chromium (e.g. Edge 117 before kHidGetFeatureReportFix): 64-byte buffer with leading 0x00 report ID
+  for (const status of [0xa1, 0xa2, 0xa3]) {
+    const legacy = new Uint8Array(64);
+    legacy.set([0, status, 0, 2, 1, 0, 0x85, 1], 0);
+    assert.deepEqual([...normalize(new DataView(legacy.buffer))], [status, 0, 2, 1, 0, 0x85, 1]);
+  }
+  // Longest HyperLuna reply (62-byte receiver AFH spectrum, payload len 56) still fits inside 63 remaining bytes
+  const legacyAfh = new Uint8Array(64);
+  legacyAfh.set([0, 0xa1, 0, 1, 56, 0, 0x85, 0x41, 0x46, 1], 0);
+  legacyAfh[62] = 0x5c;
+  const normAfh = normalize(new DataView(legacyAfh.buffer));
+  assert.equal(normAfh.length, 62);
+  assert.equal(normAfh[0], 0xa1);
+  assert.equal(normAfh[61], 0x5c);
+  // Idle/in-progress 64-byte buffers with leading 0x00 (status 0x00 or 0xA0) stay unshifted and rejected by matches()
+  const idle = new Uint8Array(64);
+  assert.equal(matches(normalize(idle), 0x81, new Array(16).fill(0), 0), false);
+  const busy = new Uint8Array(64); busy.set([0, 0xa0, 0, 2, 1, 0, 0x85, 1], 0);
+  assert.equal(matches(normalize(busy), 0x85, [0], 0), false);
   assert.throws(() => normalize([0xa1, 0, 2, 59, 0, 0]));
   assert.throws(() => normalize([0xa1, 0, 2, 3, 0, 0, 1]));
+});
+
+test('HidTransport and LunaClient interoperate with legacy Windows Chromium 64-byte shifted feature reports', async () => {
+  const wrapLegacyEdge117 = dev => {
+    const orig = dev.receiveFeatureReport.bind(dev);
+    dev.receiveFeatureReport = async id => {
+      const view = await orig(id);
+      const raw = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+      const shifted = new Uint8Array(64);
+      shifted[0] = 0;
+      shifted.set(raw.subarray(0, 63), 1);
+      return new DataView(shifted.buffer);
+    };
+    return dev;
+  };
+  for (const pid of [0x0032, 0x0033]) {
+    const dev = wrapLegacyEdge117(new DemoDevice({productId: pid}));
+    const t = new HidTransport(dev, {interval: 1}), c = new LunaClient(t, definitions);
+    assert.match(await c.version(), /^\d+\.\d+\.\d+\.\d+$/);
+    const slot = await c.activeProfile();
+    assert.equal(slot, 1);
+    const info = await c.info();
+    assert.equal(info.magic, 'LF33');
+    const rec = await c.read(slot);
+    assert.equal(rec.raw.length, 16);
+    if (pid === 0x0033) {
+      const afh = await c.receiverAfh();
+      assert.equal(afh.spectrum.length, 38);
+      const lq = await c.receiverLinkQuality();
+      assert.equal(lq.version, 1);
+    }
+    await t.close();
+  }
+  // Stock firmware 0xA3 rejection under Edge 117 shifted 64-byte buffer must return status 0xA3, not timeout
+  const stockDev = wrapLegacyEdge117(new DemoDevice({productId: 0x0032}));
+  const origSend = stockDev.sendFeatureReport.bind(stockDev);
+  stockDev.sendFeatureReport = async (id, data) => {
+    await origSend(id, data);
+    if (data[4] === 1 && data[5] === 0x7e) {
+      stockDev.reply = new Uint8Array(64);
+      stockDev.reply.set([0xa3, 0, data[2], 4, 1, 0x7e, 0x4c, 0x46, 1, 0]);
+    }
+  };
+  const ts = new HidTransport(stockDev, {interval: 1, timeout: 100}), cs = new LunaClient(ts, definitions);
+  await assert.rejects(() => cs.info(), err => err.status === 0xa3);
+  await ts.close();
 });
 
 test('cached extension replies must echo operation, profile, full write or register identity', async () => {
