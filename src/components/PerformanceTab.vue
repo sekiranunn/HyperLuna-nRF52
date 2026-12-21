@@ -898,7 +898,7 @@ const syncMetrics = computed(() => {
                       <span class="tip-row"><b>{{ store.t('光学帧同步') }}</b>{{ store.t('以 8,000 Hz 硬件脉冲将传感器曝光与无线发射节拍对齐，消除采样与传输间的拍频抖动（1K–8K 生效，推荐使用 4K；低于 1K 自动回退 USB 相位锁）。') }}</span>
                       <span class="tip-row tip-note">
                         <span>{{ store.t('使用帧同步时，请确保鼠标平放于垫面时不被识别为离地（可在「表面光学」确认，必要时适当调高 LOD）。') }}</span>
-                        <span>{{ store.t('镜面/透明玻璃等特殊表面会使传感器自动进入玻璃模式，曝光时间被拉长而无法维持帧同步锁拍，此时会自动回退 USB 相位锁。') }}</span>
+                        <span>{{ store.t('镜面/透明玻璃等特殊表面会使传感器自动进入玻璃模式，该模式下无法通过同步脉冲维持帧同步锁拍，此时会自动回退 USB 相位锁。') }}</span>
                       </span>
                     </template>
                     <template v-else>

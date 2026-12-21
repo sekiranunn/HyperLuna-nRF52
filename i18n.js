@@ -493,7 +493,7 @@ export const messages = [
   ['原厂自由采样与发射，不介入节拍同步。', 'Stock free-run sampling and radio TX without timing sync.', '標準フリーラン動作（タイミング同期なし）。'],
   ['对齐无线发射与 USB 125 µs 微帧，2.4G 全轮询率生效。', 'Aligns wireless TX with USB 125 µs microframes across all 2.4G polling rates.', '無線送信を USB 125 µs マイクロフレームへ同期（2.4G 全ポーリングレート対応）。'],
   ['以 8,000 Hz 硬件脉冲将传感器曝光与无线发射节拍对齐，消除采样与传输间的拍频抖动（1K–8K 生效，推荐使用 4K；低于 1K 自动回退 USB 相位锁）。', 'Drives sensor exposure with an 8,000 Hz hardware pulse aligned to wireless TX, eliminating sample-to-TX beat jitter (1K–8K, 4K recommended; falls back to USB phase lock below 1K).', '8,000 Hz のハードウェアパルスで露光と無線送信タイミングを揃え、サンプリングと送信間のビートジッターを抑えます（1K–8K 対応・4K 推奨、1K 未満は USB 位相ロックへ自動退避）。'],
-  ['镜面/透明玻璃等特殊表面会使传感器自动进入玻璃模式，曝光时间被拉长而无法维持帧同步锁拍，此时会自动回退 USB 相位锁。', 'Mirror or clear glass causes the sensor to enter glass mode automatically, lengthening exposure so frame sync cannot hold, and falling back to USB phase lock.', '鏡面や透明ガラスなどの特殊表面ではセンサーが自動でガラスモードに入り、露光時間が延びてフレーム同期を維持できないため、自動的に USB 位相ロックへ退避します。'],
+  ['镜面/透明玻璃等特殊表面会使传感器自动进入玻璃模式，该模式下无法通过同步脉冲维持帧同步锁拍，此时会自动回退 USB 相位锁。', 'Mirror or clear glass causes the sensor to enter glass mode automatically, where sync pulses cannot hold frame sync, so it falls back to USB phase lock.', '鏡面や透明ガラスなどの特殊表面ではセンサーが自動でガラスモードに入り、同期パルスによるフレーム同期を維持できないため、自動的に USB 位相ロックへ退避します。'],
   ['使用帧同步时，请确保鼠标平放于垫面时不被识别为离地（可在「表面光学」确认，必要时适当调高 LOD）。', 'When using frame sync, make sure the sensor does not falsely report lift while flat on your pad (check Surface Optics and raise LOD if needed).', 'フレーム同期を使う際は、パッド上に平置きした状態でリフト誤検知が起きないか確認してください（表面光学で確認し、必要に応じて LOD を上げてください）。'],
   ['待保存', 'Pending', '未保存'],
   ['目标', 'Target', '目標'],
