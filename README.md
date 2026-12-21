@@ -8,10 +8,10 @@ Built on the research and architecture of [hyperdrako](https://gitlab.jaceee.dev
 
 ## Supported Devices
 
-| Device | Chips | Stock Baseline & Scope |
-| --- | --- | --- |
-| LUNA33 Mouse | `nRF52840` + `PAW3950` | Stock `0.0.26.0` (upgrades from lower stock versions supported; bootloader `B0.02.xx`) |
-| LUNA33 2.4G Receiver | `AT32F405` + `nRF52820` | Stock `0.0.24.0` / `0.0.25.0` / `0.0.26.0`; v2.0.0 updates `nRF52820` and `AT32F405`, v1.0.0 modifies `nRF52820` only |
+| Device | Chips |
+| --- | --- |
+| LUNA33 Mouse | `nRF52840` + `PAW3950` |
+| LUNA33 Receiver | `AT32F405` + `nRF52820` |
 
 Only for the Nordic nRF52840 version of the LUNA33. Not compatible with the nRF54H20 EVO or other models, and mouse and receiver firmware are not interchangeable.
 
