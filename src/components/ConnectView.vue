@@ -14,7 +14,6 @@ const orthoSrc = computed(() => (
 
 <template>
   <section class="connect-sheet">
-    <!-- Left Swiss Orthographic Monograph Column (Exact 348px architectural alignment) -->
     <aside class="connect-mono">
       <div class="mono-top">
         <div class="mono-kicker tabular">
@@ -48,7 +47,6 @@ const orthoSrc = computed(() => (
       </div>
     </aside>
 
-    <!-- Right Editorial Swiss Access Sheet -->
     <div class="connect-body">
       <div class="access-inner">
         <div class="idx-head">

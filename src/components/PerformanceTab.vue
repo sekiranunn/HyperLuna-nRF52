@@ -125,8 +125,6 @@ function fpsRates(preset) {
   return {fixed: longest === shortest, low, high};
 }
 
-// Complete FPS options list ordered intuitively from lowest to highest:
-// [0 = stock script, fixed presets ascending (4k -> 20k), dynamic range presets ascending]
 const allFpsChoices = computed(() => {
   const presets = props.store.state.definitions?.fps_presets || [];
   const mapped = props.store.fpsOptions.value.map(o => {
@@ -157,7 +155,6 @@ const swissFpsReadout = computed(() => {
   return `${c.short} fps`;
 });
 
-// Quick 5-stop Swiss bar picking signature stops from available firmware presets
 const quickFpsStops = computed(() => {
   const all = allFpsChoices.value;
   if (all.length <= 5) return all;
@@ -176,7 +173,6 @@ function stepFps(delta) {
   props.store.state.draft.fps = list[next].value;
 }
 
-// LOD quick stops (0.7..2.0 mm PAW3950 hardware range) + fine hex stepping
 const lodQuickStops = [
   {mm: 0.7, code: 0x87, label: '0.7'},
   {mm: 1.0, code: 1, label: '1.0'},
@@ -208,7 +204,6 @@ function stepLod(delta) {
   if (list[next]) props.store.state.legacy.lod = list[next].value;
 }
 
-// Canonical 6-stop Swiss sleep presets + 1-minute fine stepper (0 = Off, 60..3600s in 60s steps)
 const sleepQuickStops = [0, 60, 180, 300, 600, 1800];
 
 function shortSleep(sec) {
@@ -532,7 +527,6 @@ const syncMetrics = computed(() => {
 
 <template>
   <div class="swiss-canvas">
-    <!-- Left Open Swiss Monograph Column (348px) -->
     <aside class="monograph">
       <div class="mono-top">
         <div class="mono-kicker tabular">
@@ -552,7 +546,6 @@ const syncMetrics = computed(() => {
         </div>
       </div>
 
-      <!-- Orthographic LUNA33 Technical Drawing with Live Optical Axis -->
       <div class="ortho-stage">
         <div class="ortho-box">
           <img class="ortho-img" :src="orthoSrc" :alt="store.t('LUNA33 鼠标')" />
@@ -576,7 +569,6 @@ const syncMetrics = computed(() => {
         </div>
       </div>
 
-      <!-- Bottom Power & Onboard Flash Bar -->
       <div class="power-block">
         <template v-if="store.state.battery">
           <div class="power-top">
@@ -605,9 +597,7 @@ const syncMetrics = computed(() => {
       </div>
     </aside>
 
-    <!-- Right Open Editorial Swiss Grid -->
     <section class="work-grid">
-      <!-- ROW 1: DPI Monument + Open Calibrated Drafting Ruler -->
       <div v-if="store.state.dpiDraft.stages.length" class="row-dpi">
         <div class="dpi-mast">
           <div class="idx-head">
@@ -844,7 +834,6 @@ const syncMetrics = computed(() => {
         </div>
       </div>
 
-      <!-- ROW 2: Polling & Zero-Dropdown Sensor Timing / LOD / Sleep -->
       <div class="row-mid">
         <div class="poll-col">
           <div class="idx-head">
@@ -1083,7 +1072,6 @@ const syncMetrics = computed(() => {
         </div>
 
         <div class="timing-col">
-          <!-- FPS Preset: Quick 5-stop Swiss strip + right-anchored ‹/› fine stepper -->
           <div class="t-row">
             <div class="t-head">
               <span class="t-name">{{ store.t('传感器帧率') }}</span>
@@ -1107,7 +1095,6 @@ const syncMetrics = computed(() => {
             </div>
           </div>
 
-          <!-- LOD Height: Quick 5-stop Swiss strip + right-anchored ‹/› fine stepper + clean side silhouette -->
           <div class="t-row">
             <div class="t-head">
               <span class="t-name">{{ store.t('LOD 响应高度') }}</span>
@@ -1146,7 +1133,6 @@ const syncMetrics = computed(() => {
             </div>
           </div>
 
-          <!-- Sleep Timeout: 6 canonical stops + 1-minute ‹/› fine stepper -->
           <div v-if="store.state.base.sleepSeconds !== null" class="t-row">
             <div class="t-head">
               <span class="t-name">{{ store.t('休眠时间') }}</span>
@@ -1184,7 +1170,6 @@ const syncMetrics = computed(() => {
         </div>
       </div>
 
-      <!-- ROW 3: Open Editorial Swiss Binary Matrix + Geometric Angle Compass -->
       <div :class="['row-bot', {single: store.state.base.angleTune === null}]">
         <div class="matrix-col">
           <div class="idx-head">
@@ -1282,7 +1267,6 @@ const syncMetrics = computed(() => {
   min-height: calc(100vh - 52px);
 }
 
-/* Left Open Swiss Monograph Column */
 .monograph {
   display: flex;
   flex-direction: column;
@@ -1468,7 +1452,6 @@ const syncMetrics = computed(() => {
   color: var(--danger);
 }
 
-/* Right Open Editorial Swiss Grid */
 .work-grid {
   display: grid;
   grid-template-rows: minmax(168px, auto) minmax(256px, auto) minmax(220px, 1fr);
@@ -1476,7 +1459,6 @@ const syncMetrics = computed(() => {
   padding-bottom: 48px;
 }
 
-/* ROW 1: DPI */
 .row-dpi {
   display: grid;
   grid-template-columns: 348px minmax(0, 1fr);
@@ -1845,7 +1827,6 @@ const syncMetrics = computed(() => {
   background: var(--cobalt);
 }
 
-/* ROW 2: Polling & Sensor Timing */
 .row-mid {
   display: grid;
   grid-template-columns: 1.04fr 0.96fr;
@@ -2414,7 +2395,6 @@ const syncMetrics = computed(() => {
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* ROW 3: Open Swiss Binary Sensor Matrix + Geometric Angle Compass */
 .row-bot {
   display: grid;
   grid-template-columns: 1.32fr 0.68fr;

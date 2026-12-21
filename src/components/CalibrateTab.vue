@@ -44,7 +44,6 @@ const currentAngle = computed(() => Number(props.store.state.angleTuneDraft ?? 0
 const hardwareAngle = computed(() => Number(props.store.state.base?.angleTune ?? currentAngle.value ?? 0));
 const pollingHz = computed(() => RATES[props.store.state.legacy.polling] || 0);
 
-// ================= Robust Chromium / W3C Pointer Lock Helper =================
 async function acquirePointerLock(el) {
   if (!el?.requestPointerLock) return false;
   if (document.pointerLockElement === el) {
@@ -104,7 +103,6 @@ function releasePointerLock(el) {
   if (!el || lockedEl.value === el) lockedEl.value = null;
 }
 
-// ================= 1. PAW3950 Optical Surface =================
 const opt = computed(() => props.store.state.opticalDiag);
 const optBase = computed(() => props.store.state.opticalBaseline);
 const optTimeText = computed(() => {
@@ -174,7 +172,6 @@ function fmtDelta(cur, base) {
   return `${d > 0 ? '+' : ''}${d}`;
 }
 
-// ================= 2. Grip Angle Calibration =================
 const anglePadEl = ref(null);
 const angleActive = ref(false);
 const angleInvert = ref(false);
@@ -330,10 +327,6 @@ function stageRecommendedAngle() {
   props.store.notify('已将建议偏角暂存到角度微调，请在底部确认保存');
 }
 
-// ================= 3. Physical-Distance Ruler DPI =================
-// Two-step pointer-locked workflow:
-// 1) Click canvas/button to lock cursor inside the browser (never escapes viewport).
-// 2) While locked, align to 0 mm, hold LMB and drag exact distance, release LMB to compute.
 const dpiPadEl = ref(null);
 const dpiDistanceMm = ref(100);
 const dpiArmed = ref(false);
@@ -452,7 +445,6 @@ function stageCompensatedDpi() {
   props.store.notify('已将补偿 DPI 暂存到当前档位，请在底部确认保存');
 }
 
-// ================= 4. Polling Rate & Jitter =================
 const POLL_WINDOW_MS = 3000;
 const POLL_MAX_SAMPLES = 32000;
 const POLL_PEAK_BUCKET_MS = 1000;
@@ -605,7 +597,6 @@ function stopAllCaptures() {
   switchSnapshot.value = snapshotSwitchBench(switchBench);
 }
 
-// ================= 5. Switch Chatter & Wheel Bench =================
 const SWITCH_BUTTONS = [
   {dom: 0, hw: 0, label: '左键'},
   {dom: 2, hw: 1, label: '右键'},
@@ -810,7 +801,6 @@ function debounceSummaryForHw(hw) {
   return `${cfg.pre}/${cfg.plock}/${cfg.post}/${cfg.relock} ms`;
 }
 
-// Sidebar Tool Index with Live Summaries
 const toolItems = computed(() => [
   {
     id: 'optical',
@@ -889,7 +879,6 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="swiss-cal">
-    <!-- Left 348px Swiss Instrument Selector Column -->
     <aside class="tool-col">
       <div class="col-head">
         <div class="idx-head">
@@ -937,9 +926,7 @@ onBeforeUnmount(() => {
       </div>
     </aside>
 
-    <!-- Right Single-Focus Precision Bench -->
     <section class="bench-col">
-      <!-- ==================== 01. OPTICAL SURFACE ==================== -->
       <template v-if="activeTool === 'optical'">
         <div class="bench-head">
           <div>
@@ -1075,7 +1062,6 @@ onBeforeUnmount(() => {
         </template>
       </template>
 
-      <!-- ==================== 02. GRIP ANGLE ==================== -->
       <template v-else-if="activeTool === 'angle'">
         <div class="bench-head">
           <div>
@@ -1163,7 +1149,6 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <!-- ==================== 03. RULER DPI ==================== -->
       <template v-else-if="activeTool === 'dpi'">
         <div class="bench-head">
           <div>
@@ -1260,7 +1245,6 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <!-- ==================== 04. POLLING & JITTER ==================== -->
       <template v-else-if="activeTool === 'polling'">
         <div class="bench-head">
           <div>
@@ -1360,7 +1344,6 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <!-- ==================== 05. SWITCH CHATTER & WHEEL ==================== -->
       <template v-else>
         <div class="bench-head">
           <div>
@@ -1411,7 +1394,6 @@ onBeforeUnmount(() => {
             <span class="bench-rule tabular">{{ switchRuleText }}</span>
           </div>
 
-          <!-- 5-Key Co-Edged Swiss Switch Matrix -->
           <div class="sw-cards tabular">
             <div
               v-for="sw in SWITCH_BUTTONS"
@@ -1504,7 +1486,6 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- Co-Edged Scroll Wheel + Hardware Tuning Guidance Band -->
           <div class="wheel-band tabular">
             <div class="wheel-group">
               <span class="idx-label">{{ store.t('滚轮') }}</span>
@@ -1561,7 +1542,6 @@ onBeforeUnmount(() => {
   min-height: calc(100vh - 52px);
 }
 
-/* Left 348px Instrument Index Column (Exact Parity with ButtonsTab) */
 .tool-col {
   display: flex;
   flex-direction: column;
@@ -1652,7 +1632,6 @@ onBeforeUnmount(() => {
   color: var(--ink-3);
 }
 
-/* Right Single-Focus Bench */
 .bench-col {
   display: flex;
   flex-direction: column;
@@ -1740,7 +1719,6 @@ onBeforeUnmount(() => {
   color: var(--ink-2);
 }
 
-/* Tool 01: Optical Hero + 2x2 Co-edged Matrix */
 .opt-hero-band {
   display: grid;
   grid-template-columns: 1.35fr 0.65fr;
@@ -1920,7 +1898,6 @@ onBeforeUnmount(() => {
   color: var(--ink-4);
 }
 
-/* Open Measurement Surface (Tools 02, 03, 04) */
 .scope-surface {
   flex: 1;
   min-height: 290px;
@@ -2100,7 +2077,6 @@ onBeforeUnmount(() => {
   color: var(--ink-3);
 }
 
-/* Bottom Co-edged Spec Strips */
 .spec-strip-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2129,7 +2105,6 @@ onBeforeUnmount(() => {
   color: var(--ink);
 }
 
-/* Tool 05: 5-Key + Wheel Swiss Switch Bench */
 .sw-thresh-ctrl {
   display: inline-flex;
   align-items: center;

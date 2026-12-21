@@ -84,7 +84,6 @@ a {
   letter-spacing: 0.04em;
 }
 
-/* Full-Bleed Swiss Typographic Sheet */
 .app-shell {
   min-height: 100vh;
   display: flex;
@@ -100,7 +99,6 @@ a {
   min-height: 0;
 }
 
-/* Swiss Section Eyebrow */
 .idx-head {
   display: flex;
   align-items: baseline;
@@ -122,7 +120,6 @@ a {
   margin-right: 8px;
 }
 
-/* Swiss Editorial Buttons — 0px pure geometry */
 .sbtn {
   display: inline-flex;
   align-items: center;
@@ -213,7 +210,6 @@ a {
   color: var(--ink);
 }
 
-/* Focus rings */
 button:focus-visible,
 input:focus-visible,
 [tabindex="0"]:focus-visible {
@@ -221,7 +217,6 @@ input:focus-visible,
   outline-offset: 2px;
 }
 
-/* Swiss Line Inputs */
 .sinput {
   height: 32px;
   padding: 0 8px;
@@ -244,7 +239,6 @@ input:focus-visible,
   background: var(--paper-tint);
 }
 
-/* Swiss Square Status Mark */
 .sq-mark {
   width: 7px;
   height: 7px;

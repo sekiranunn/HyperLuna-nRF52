@@ -1,4 +1,4 @@
-// LF33 v1 (HyperLuna Rev 54+ & Receiver V6). Packet layout matches lunafury-analysis/port/luna.py.
+// LF33 v1 protocol (HyperLuna Rev 54+ & Receiver V6).
 import {decodeFeatures, HYPERLUNA_VARIANT} from './features.js';
 export const VID = 0x373e;
 export const PIDS = [0x0032, 0x0033];

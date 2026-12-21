@@ -41,15 +41,12 @@ function copyTree(baseDir, prefix = '') {
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 emit(marker, signature);
 
-// Emit new Vue 3 + Vite SPA at site root
 copyTree(viteDist);
 
-// Emit /advanced/ redirect
 for (const path of frontendFiles) {
   emit(path, readFileSync(resolve(root, path)));
 }
 
-// Emit only the verified static assets actually used by the standalone HyperLuna SPA
 const upstream = JSON.parse(readFileSync(resolve(root, 'official-manifest.json'), 'utf8'));
 const assetMap = new Map(upstream.files.map(asset => [asset.path.replace(/^\//, ''), asset]));
 for (const path of spaOfficialAssets) {
@@ -61,7 +58,6 @@ for (const path of spaOfficialAssets) {
   emit(path, bytes);
 }
 
-// Emit verified static firmware archives & public catalogue
 const catalogue = publicCatalogue(JSON.parse(readFileSync(resolve(root, 'variants/catalogue.json'), 'utf8')));
 if (catalogue.images.map(image => image.id).join(',') !== 'LUNA33_HYPERLUNA') throw Error('Unexpected firmware catalogue');
 catalogue.images.push(stockImage);

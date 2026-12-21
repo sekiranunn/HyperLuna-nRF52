@@ -387,7 +387,6 @@ async function restoreAutoAfh() {
 
 <template>
   <div class="swiss-rf">
-    <!-- Left 348px Swiss Instrument Monograph Column -->
     <aside class="rf-mono">
       <div class="mono-top">
         <div class="mono-kicker tabular">
@@ -465,7 +464,6 @@ async function restoreAutoAfh() {
         </template>
       </div>
 
-      <!-- 5-Channel Co-Edged Hop Table -->
       <div class="ch-section">
         <div class="ch-head">
           <span class="idx-label"><em>01</em>{{ store.t('跳频表') }}</span>
@@ -497,7 +495,6 @@ async function restoreAutoAfh() {
         <div v-else class="ch-empty">—</div>
       </div>
 
-      <!-- Bottom Snapshot, Rescan & Reset Controls -->
       <div class="rf-footer">
         <div class="meta-line tabular">
           <span>{{ isStale ? 'CACHED' : hasAfh && autoPoll ? 'LQ LIVE' : 'SNAPSHOT' }}<template v-if="rescanQualityTag"> · {{ rescanQualityTag }}</template></span>
@@ -542,7 +539,6 @@ async function restoreAutoAfh() {
       </div>
     </aside>
 
-    <!-- Right Open Swiss Spectrum Analyzer -->
     <section class="rf-stage">
       <div class="stage-head">
         <div class="stage-head-left">
@@ -707,7 +703,6 @@ async function restoreAutoAfh() {
             :aria-label="store.t('2.4G 射频频谱')"
             @mouseleave="hoveredMhz = null"
           >
-            <!-- Wi-Fi Band Technical Drafting Brackets -->
             <g class="wifi-brackets">
               <template v-for="band in wifiBands" :key="band.id">
                 <path
@@ -721,7 +716,6 @@ async function restoreAutoAfh() {
               </template>
             </g>
 
-            <!-- Horizontal dBm Hairline Grid -->
             <g class="grid-lines">
               <line
                 :x1="PAD_L"
@@ -744,7 +738,6 @@ async function restoreAutoAfh() {
               </template>
             </g>
 
-            <!-- Active Channel Vertical Hairline Guide -->
             <line
               v-if="inspectedBar"
               :x1="inspectedBar.cx"
@@ -767,7 +760,6 @@ async function restoreAutoAfh() {
               />
             </g>
 
-            <!-- 38 Channel Ambient Noise RSSI Bars -->
             <g class="bars">
               <g
                 v-for="bar in bars"
@@ -806,7 +798,6 @@ async function restoreAutoAfh() {
               </g>
             </g>
 
-            <!-- Live Mouse Signal & SNR Headroom Overlay -->
             <g v-if="linkMarkers.length" class="link-markers" pointer-events="none">
               <template v-for="m in linkMarkers" :key="`lk-${m.mhz}`">
                 <line
@@ -830,7 +821,6 @@ async function restoreAutoAfh() {
               </template>
             </g>
 
-            <!-- Search Channel Baseline Ticks -->
             <g class="search-ticks">
               <polygon
                 v-for="sm in searchMarkers"
@@ -840,7 +830,6 @@ async function restoreAutoAfh() {
               />
             </g>
 
-            <!-- X-Axis MHz Ticks -->
             <g class="x-ticks">
               <text
                 v-for="tick in xTicks"
@@ -878,7 +867,6 @@ async function restoreAutoAfh() {
   min-height: calc(100vh - 52px);
 }
 
-/* Left 348px Monograph Column (Exact Parity with PerformanceTab / ButtonsTab) */
 .rf-mono {
   display: flex;
   flex-direction: column;
@@ -1145,7 +1133,6 @@ async function restoreAutoAfh() {
   color: #ffffff;
 }
 
-/* Right Open Swiss Analyzer */
 .rf-stage {
   display: flex;
   flex-direction: column;

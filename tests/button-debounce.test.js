@@ -195,7 +195,6 @@ for line in sys.stdin:
         await c.putProfile(1, requested);
         assert.equal(buttonMask(await c.getProfile(1)), mask);
       }
-      // Rev 54 Lift Guard & reducedSmoothing (raw[1]) round-trip on live ARM image
       const liftCases = [
         {reducedSmoothing: true, landingProtection: true, landingHoldMs: 60, airborneFloorMs: 20, airborneLockout: false, landingMask: 0x1f},
         {reducedSmoothing: true, landingProtection: true, landingHoldMs: 0, airborneFloorMs: 8, airborneLockout: true, landingMask: 0x05},
@@ -216,7 +215,6 @@ for line in sys.stdin:
         assert.equal(readback.airborneFloorMs, cfg.airborneLockout ? 8 : cfg.airborneFloorMs);
         assert.equal(readback.landingMask, cfg.landingMask);
       }
-      // Malformed Lift Guard & smoothing bytes must be rejected by firmware ProtocolOp2Validate (0xA2)
       const validRaw = await c.getProfile(1);
       for (const [idx, val] of [[1, 2], [3, 1], [14, 0x04], [2, 8], [15, 28]]) {
         const bad = validRaw.slice(); bad[idx] = val;

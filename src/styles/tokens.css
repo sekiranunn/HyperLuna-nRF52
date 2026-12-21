@@ -4,7 +4,6 @@
   --font-wordmark: "Librestile", "Saira Expanded", "Helvetica Neue", "MiSans VF", sans-serif;
   --font-brand: "Saira Expanded", "Helvetica Neue", "MiSans VF", sans-serif;
 
-  /* Swiss Offset Print (Warm Archival Cotton Paper) */
   --paper: #f6f5f0;
   --paper-tint: #efeee8;
   --paper-elev: #faf9f5;
@@ -36,7 +35,6 @@
 }
 
 :root[data-theme="dark"] {
-  /* Swiss Negative Print (Deep Matte Carbon Ink) */
   --paper: #0c0c0d;
   --paper-tint: #141416;
   --paper-elev: #111113;

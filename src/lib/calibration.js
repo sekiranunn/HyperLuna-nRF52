@@ -1,6 +1,3 @@
-// Pure math & decoding helpers for PAW3950 surface diagnostics, grip angle calibration,
-// physical-distance DPI verification, polling-rate jitter analysis, and switch chatter tests.
-
 import {ANGLE_TUNE_MIN, ANGLE_TUNE_MAX, DPI_MIN, DPI_MAX, DPI_STEP} from '../../advanced/protocol.js';
 
 export const OPTICAL_DIAG_REGS = Object.freeze([
@@ -80,11 +77,7 @@ export function decodeOpticalDiagnostics(values) {
   };
 }
 
-/**
- * Compute natural grip tilt from horizontal left<->right mouse swipes.
- * Each point is `{dx, dy}` raw movement delta in screen coordinates (+X right, +Y down).
- * Leftward samples (`dx < 0`) are flipped so both left and right passes reinforce the same axis.
- */
+// Flip leftward samples (dx < 0) so both swipe directions reinforce the same axis.
 export function computeGripAngle(samples, {currentAngle = 0, minTravel = 120, invertCompensation = false} = {}) {
   let sumX = 0;
   let sumY = 0;
@@ -92,12 +85,10 @@ export function computeGripAngle(samples, {currentAngle = 0, minTravel = 120, in
   let sumAbsY = 0;
   let validCount = 0;
 
-  // For R^2 / linearity using aligned increments
   let sxx = 0;
   let syy = 0;
   let sxy = 0;
 
-  // Build normalized SVG trail points around origin (0, 0)
   const trail = [{x: 0, y: 0}];
   let cx = 0;
   let cy = 0;
@@ -134,7 +125,6 @@ export function computeGripAngle(samples, {currentAngle = 0, minTravel = 120, in
   const ready = validCount >= 6 && totalTravel >= minTravel && sumX > 0;
   const tiltDeg = ready ? (Math.atan2(sumY, sumX) * 180) / Math.PI : 0;
 
-  // Linearity: ratio of projection along principal vector vs total energy (0..1)
   let linearity = 0;
   if (ready) {
     const len2 = sumX * sumX + sumY * sumY;
@@ -170,10 +160,6 @@ export function computeGripAngle(samples, {currentAngle = 0, minTravel = 120, in
   };
 }
 
-/**
- * Physical-distance DPI verification.
- * Compares accumulated raw counts over a known ruler drag distance (mm) against configured DPI.
- */
 export function computeTrueDpi(dx, dy, distanceMm, configuredDpi) {
   const counts = Math.hypot(Number(dx) || 0, Number(dy) || 0);
   const mm = Number(distanceMm);
@@ -208,11 +194,7 @@ export function computeTrueDpi(dx, dy, distanceMm, configuredDpi) {
   };
 }
 
-/**
- * Create a lightweight non-reactive tracker for high-rate browser pointer events.
- * Preserves coalesced sub-events even when browser timer coarsening (0.1 ms / 1 ms)
- * assigns identical timestamps to consecutive hardware packets in the same batch.
- */
+// Preserves coalesced sub-events even when browser timer coarsening assigns identical timestamps.
 export function createPollingTracker(maxSamples = 32000, {windowMs = 0, wholeBucketMs = 1000} = {}) {
   return {
     maxSamples,
@@ -334,9 +316,6 @@ export function pushPollingEvents(tracker, events) {
   return added;
 }
 
-/**
- * Polling rate & inter-event jitter analysis from high-resolution inter-event intervals (ms).
- */
 export function analyzePollingSamples(
   intervalsMs,
   countsPerEvent = [],
@@ -388,7 +367,6 @@ export function analyzePollingSamples(
       }
     }
   } else {
-    // Legacy sliding-window sustained peak
     let bestWinAvg = avgMs;
     let run = 0;
     let left = 0;
@@ -417,7 +395,6 @@ export function analyzePollingSamples(
     }
   }
 
-  // 12-bin histogram centered around 0..max(2ms, p99*1.25)
   const maxAxis = Math.max(2, Math.min(12, p99Ms * 1.25));
   const binCount = 12;
   const step = maxAxis / binCount;
@@ -506,19 +483,12 @@ function emptyWheelState() {
   };
 }
 
-/**
- * Normalize customizable double-click threshold (Down -> Down, ms).
- */
 export function normalizeDoubleClickMs(raw, fallback = 80) {
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(10, Math.min(500, Math.round(n)));
 }
 
-/**
- * Unbounded incremental switch & scroll-wheel diagnostic bench.
- * Supports instant live re-evaluation when thresholds change without dropping click counts.
- */
 export function createSwitchBench({
   doubleClickMs = 80,
   chatterMs = 25,
@@ -759,9 +729,6 @@ export function resetSwitchTransient(bench, record = true) {
   if (cleared) recordReplayEvent(bench, {type: 'blur'}, record);
 }
 
-/**
- * Re-evaluate all recorded events under updated thresholds without losing click history.
- */
 export function recomputeSwitchBench(bench, {doubleClickMs, chatterMs, minHoldMs} = {}) {
   if (doubleClickMs !== undefined) bench.doubleClickMs = doubleClickMs;
   if (chatterMs !== undefined) bench.chatterMs = chatterMs;
@@ -827,10 +794,6 @@ export function snapshotSwitchBench(bench) {
   };
 }
 
-/**
- * Switch health & double-click / chatter analyzer (batch wrapper over createSwitchBench).
- * Input events: `[{button, type: 'down'|'up', t}]` where `t` is ms timestamp.
- */
 export function analyzeSwitchEvents(events, {chatterMs = 25, doubleClickMs = 80, minHoldMs = 8} = {}) {
   const bench = createSwitchBench({chatterMs, doubleClickMs, minHoldMs});
   for (const ev of events || []) {

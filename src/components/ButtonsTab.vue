@@ -12,7 +12,6 @@ const orthoSrc = computed(() => (
     : './img/mouseLine.ff2c2f85.png'
 ));
 
-// Exact orthographic callout coordinates on 296x248 LUNA33 CAD canvas
 const CALLOUTS = [
   {id: 0, code: '01', ax: 126, ay: 64, lx: 8, ly: 44, align: 'left'},
   {id: 1, code: '02', ax: 170, ay: 64, lx: 288, ly: 44, align: 'right'},
@@ -51,7 +50,6 @@ function fmtMs(v) {
   return Number.isInteger(v) ? String(v) : v.toFixed(1);
 }
 
-// Firmware-accurate dual-trace oscilloscope geometry (matches full_patch.py Filter state machine)
 const scope = computed(() => {
   const d = props.store.debounceDraft.value || {};
   const pre = parseMs(d.pre);
@@ -169,7 +167,6 @@ function isLandingKeyEnabled(id) {
 
 <template>
   <div class="swiss-buttons">
-    <!-- Left 348px Swiss Orthographic Button Selector Column (Aligns with Masthead & Performance Monograph) -->
     <aside class="key-col">
       <div class="col-head">
         <div class="idx-head">
@@ -233,7 +230,6 @@ function isLandingKeyEnabled(id) {
       </div>
     </aside>
 
-    <!-- Right Editorial Swiss Debounce Oscilloscope + Timing Matrix + Policies -->
     <section class="editor-col">
       <div class="editor-head">
         <div>
@@ -256,7 +252,6 @@ function isLandingKeyEnabled(id) {
         </button>
       </div>
 
-        <!-- Dual-Trace Firmware-Accurate Swiss Oscilloscope -->
         <div class="scope-band">
           <div class="scope-bar">
             <div class="trace-keys">
@@ -318,7 +313,6 @@ function isLandingKeyEnabled(id) {
             <text :x="scope.xRelRaw" y="18" class="scope-lbl">RELEASE</text>
           </svg>
 
-          <!-- Uncaged Interactive Chronological Legend -->
           <div class="scope-legend tabular">
             <button
               v-for="z in scope.zones"
@@ -337,7 +331,6 @@ function isLandingKeyEnabled(id) {
           </div>
         </div>
 
-        <!-- 2x2 Press (Top) / Release (Bottom) Open Swiss Timing Matrix -->
         <div class="timing-matrix">
           <label
             v-for="field in orderedDebounceFields"
@@ -365,7 +358,6 @@ function isLandingKeyEnabled(id) {
           </label>
         </div>
 
-      <!-- Global Policies Row -->
       <div class="policy-band">
         <div class="idx-head" style="margin-bottom: 14px;">
           <span class="idx-label"><em>03</em>{{ store.t('触发保护') }}</span>
@@ -412,7 +404,6 @@ function isLandingKeyEnabled(id) {
           </div>
         </div>
 
-        <!-- Lift & Landing Guard Parameters -->
         <div
           :class="['lift-custom', {'muted-off': !store.state.draft.landingProtection}]"
         >
@@ -511,7 +502,6 @@ function isLandingKeyEnabled(id) {
   min-height: calc(100vh - 52px);
 }
 
-/* Left 348px Selector Column */
 .key-col {
   display: flex;
   flex-direction: column;
@@ -672,7 +662,6 @@ function isLandingKeyEnabled(id) {
   color: var(--ink-3);
 }
 
-/* Right Swiss Editor Column */
 .editor-col {
   display: flex;
   flex-direction: column;
@@ -696,7 +685,6 @@ function isLandingKeyEnabled(id) {
   color: var(--ink);
 }
 
-/* Swiss Binary Switch Trigger */
 .swiss-toggle {
   display: inline-flex;
   align-items: center;
@@ -751,7 +739,6 @@ function isLandingKeyEnabled(id) {
   background: var(--cobalt);
 }
 
-/* Dual-Trace Swiss Oscilloscope */
 .scope-band {
   padding: 16px 32px 14px;
   border-bottom: 1px solid var(--rule);
@@ -940,7 +927,6 @@ function isLandingKeyEnabled(id) {
   font-weight: 600;
 }
 
-/* Open 2x2 Timing Matrix */
 .timing-matrix {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1004,7 +990,6 @@ function isLandingKeyEnabled(id) {
   color: var(--ink-3);
 }
 
-/* Global Policies */
 .policy-band {
   padding: 20px 32px;
 }
@@ -1092,7 +1077,6 @@ function isLandingKeyEnabled(id) {
   color: var(--inv-ink);
 }
 
-/* Rev 52+ Lift & Landing Guard Parameters */
 .lift-custom {
   margin-top: 18px;
   padding-top: 16px;

@@ -121,7 +121,6 @@ test('decodeOpticalDiagnostics accurately parses PAW3950 Page 0 optical register
 });
 
 test('computeGripAngle reinforces bidirectional left/right swipes, computes linearity, and clamps to +/-30 deg', () => {
-  // Simulate swiping back and forth at +6 deg (tan(6 deg) ~= 0.1051)
   const samples = [];
   const slope = Math.tan((6 * Math.PI) / 180);
   for (let i = 0; i < 20; i++) samples.push({dx: 10, dy: 10 * slope});
@@ -136,19 +135,16 @@ test('computeGripAngle reinforces bidirectional left/right swipes, computes line
   const inv = computeGripAngle(samples, {currentAngle: 2, invertCompensation: true});
   assert.equal(inv.recommendedAngle, -4);
 
-  // Extreme currentAngle + delta clamps cleanly to [-30, +30]
   const clamped = computeGripAngle(samples, {currentAngle: 28});
   assert.equal(clamped.recommendedAngle, 30);
 });
 
 test('computeTrueDpi measures physical ruler distance and quantizes compensated DPI to 50 DPI steps', () => {
-  // 100 mm = 3.93700787 inches. If sensor reads +4% high at 1600 DPI -> ~6551 counts -> measured ~1664 DPI
   const counts = Math.round((100 / 25.4) * 1664);
   const res = computeTrueDpi(counts, 0, 100, 1600);
   assert.equal(res.ready, true);
   assert.equal(res.measuredDpi, 1664);
   assert.equal(res.deviationPct, 4);
-  // 1600^2 / 1664 = 1538.46 -> nearest 50 step = 1550
   assert.equal(res.compensatedDpi, 1550);
 
   const shortDrag = computeTrueDpi(5, 0, 100, 1600);
@@ -156,7 +152,6 @@ test('computeTrueDpi measures physical ruler distance and quantizes compensated 
 });
 
 test('analyzePollingSamples computes Hz, median/P95/P99, MAD jitter, IPS, and 12-bin histogram', () => {
-  // 100 events near 1.0 ms (1000 Hz) with tiny jitter
   const dts = Array.from({length: 100}, (_, i) => (i % 5 === 0 ? 1.05 : i % 5 === 1 ? 0.95 : 1.0));
   const counts = Array.from({length: 100}, () => 40);
   const res = analyzePollingSamples(dts, counts, 1600);
@@ -168,7 +163,6 @@ test('analyzePollingSamples computes Hz, median/P95/P99, MAD jitter, IPS, and 12
   assert.ok(res.peakIps > 24 && res.peakIps < 27);
   assert.equal(res.buckets.length, 12);
 
-  // Coalesced 4000 Hz stream quantized to 1.0 ms OS timer ticks (4 packets sharing each ms timestamp)
   const tr = createPollingTracker(500);
   const quantizedBatch = [];
   for (let ms = 100; ms <= 125; ms++) {
@@ -180,7 +174,6 @@ test('analyzePollingSamples computes Hz, median/P95/P99, MAD jitter, IPS, and 12
   assert.equal(qRes.avgHz, 4000);
   assert.equal(qRes.medianMs, 0.25);
 
-  // 100 ms sliding window filters short OS HID flush bursts (12 packets in 0.96 ms) on a steady 4000 Hz stream
   const burstStream = [
     ...Array.from({length: 500}, () => 0.25),
     2.04,
@@ -191,7 +184,6 @@ test('analyzePollingSamples computes Hz, median/P95/P99, MAD jitter, IPS, and 12
   assert.equal(bRes.ready, true);
   assert.ok(bRes.peakHz >= 3950 && bRes.peakHz <= 4200, `expected 100 ms peakHz near 4000 Hz, got ${bRes.peakHz}`);
 
-  // Sustained 150 ms burst at 4000 Hz inside a 2000 Hz stream is still detected accurately
   const mixedStream = [
     ...Array.from({length: 400}, () => 0.5),
     ...Array.from({length: 600}, () => 0.25),
@@ -202,8 +194,6 @@ test('analyzePollingSamples computes Hz, median/P95/P99, MAD jitter, IPS, and 12
   assert.equal(mRes.peakHz, 4000);
   assert.ok(mRes.avgHz < 3000);
 
-  // 8K coalesced 60 Hz vsync batches (133 events sharing one timestamp) and 0.1 ms coarsened
-  // micro-bursts (3-4 events in 0.1 ms, stepDt < 0.04 ms) must preserve full 8000 Hz without dropping packets!
   const tr8k = createPollingTracker(16000);
   const vsync8k = [];
   for (let frame = 0; frame < 30; frame++) {
@@ -220,7 +210,6 @@ test('analyzePollingSamples computes Hz, median/P95/P99, MAD jitter, IPS, and 12
   const coarsened8k = [];
   let tMs = 100.0;
   for (let ms = 0; ms < 400; ms++) {
-    // 8 packets per 1.0 ms delivered as [t, t, t, t+0.1, t+0.1, t+0.1, t+0.2, t+0.2] -> stepDt = 0.033 ms (< 0.04 ms!)
     coarsened8k.push(
       {timeStamp: tMs, movementX: 2, movementY: 0},
       {timeStamp: tMs, movementX: 2, movementY: 0},
@@ -239,9 +228,6 @@ test('analyzePollingSamples computes Hz, median/P95/P99, MAD jitter, IPS, and 12
   assert.ok(resCoarsened.avgHz >= 7950 && resCoarsened.avgHz <= 8050, `expected ~8000 Hz under 0.1ms coarsened micro-bursts, got ${resCoarsened.avgHz}`);
   assert.ok(resCoarsened.peakHz >= 7950 && resCoarsened.peakHz <= 8050, `expected ~8000 Hz 250ms peak, got ${resCoarsened.peakHz}`);
 
-  // Fixed 3.0 s active time window + non-overlapping 1.0 s whole-window PEAK:
-  // Feed 2 s at 4000 Hz followed by 3 s at 1000 Hz -> active window retains only the latest 3.0 s (~3000 samples @ 1K),
-  // while wholeSecPeakHz honestly preserves the 4000 Hz full-second peak without >8K micro-spike exaggeration!
   const trTime = createPollingTracker(32000, {windowMs: 3000, wholeBucketMs: 1000});
   const evTime = [];
   let tCur = 1000.0;
@@ -262,7 +248,6 @@ test('analyzePollingSamples computes Hz, median/P95/P99, MAD jitter, IPS, and 12
   assert.equal(resWhole.avgHz, 1000);
   assert.equal(resWhole.peakHz, 1000);
 
-  // Two short 0.6 s strokes separated by a 50 ms idle gap must NOT be stitched into a fake 1 s whole-window peak
   const trGap = createPollingTracker(32000, {windowMs: 3000, wholeBucketMs: 1000});
   const evGap = [];
   let tGap = 100.0;
@@ -272,7 +257,6 @@ test('analyzePollingSamples computes Hz, median/P95/P99, MAD jitter, IPS, and 12
   pushPollingEvents(trGap, evGap);
   assert.equal(getPollingWindow(trGap).wholeSecPeakHz, 0);
 
-  // Under 1.0 s total duration, wholeBucket=true returns peakHz=0 (waits for full 1-second window)
   const shortWhole = analyzePollingSamples(Array.from({length: 500}, () => 1.0), [], 1600, {peakWindowMs: 1000, wholeBucket: true});
   assert.equal(shortWhole.ready, true);
   assert.equal(shortWhole.peakHz, 0);
@@ -280,15 +264,12 @@ test('analyzePollingSamples computes Hz, median/P95/P99, MAD jitter, IPS, and 12
 
 test('analyzeSwitchEvents flags real <25 ms double-click chatter and <8 ms micro holds without penalizing fast clicking', () => {
   const events = [
-    // Normal rapid LMB clicking (~35 ms gap, 40 ms hold) — must NOT false-flag!
     {button: 0, type: 'down', t: 100},
     {button: 0, type: 'up', t: 140},
     {button: 0, type: 'down', t: 175},
     {button: 0, type: 'up', t: 215},
-    // Real switch bounce LMB (16 ms gap after release + 6 ms micro-hold pulse!)
     {button: 0, type: 'down', t: 231},
     {button: 0, type: 'up', t: 237},
-    // Normal RMB click
     {button: 2, type: 'down', t: 300},
     {button: 2, type: 'up', t: 350},
     {button: 2, type: 'down', t: 480},
@@ -304,7 +285,6 @@ test('analyzeSwitchEvents flags real <25 ms double-click chatter and <8 ms micro
   assert.equal(res.byButton[2].chatterCount, 0);
   assert.equal(res.byButton[2].minGapMs, 130);
 
-  // Codex P3-9: Boundary values just under 25 ms / 8 ms must NOT round up to 25 / 8 when flagged!
   const edge = analyzeSwitchEvents([
     {button: 0, type: 'down', t: 100},
     {button: 0, type: 'up', t: 107.96},
@@ -325,20 +305,16 @@ test('createSwitchBench supports unbounded counts, dual-criteria bounce/double d
 
   const bench = createSwitchBench({doubleClickMs: 80, chatterMs: 25, minHoldMs: 8});
 
-  // 1) 300 normal clicks (150 ms Down->Down, 50 ms hold, 100 ms Up->Down): never truncated or false-flagged
   let t = 1000;
   for (let i = 0; i < 300; i++) {
     assert.equal(pushSwitchDown(bench, 0, t).isAnomaly, false);
-    // Duplicate down while held must be ignored
     assert.equal(pushSwitchDown(bench, 0, t + 1).ignored, true);
     assert.equal(pushSwitchUp(bench, 0, t + 50).isMicro, false);
     t += 150;
   }
 
-  // 2) Long idle pause (10 s) must NOT corrupt avgDownDownMs (~150 ms)
   t += 10000;
   pushSwitchDown(bench, 0, t);
-  // Long hold (300 ms) followed by 6 ms release bounce: Down->Down = 306 ms (>80) yet Up->Down = 6 ms (<25)!
   pushSwitchUp(bench, 0, t + 300);
   const longBounce = pushSwitchDown(bench, 0, t + 306);
   assert.equal(longBounce.isChatter, true);
@@ -346,7 +322,6 @@ test('createSwitchBench supports unbounded counts, dual-criteria bounce/double d
   assert.equal(longBounce.reason, 'bounce');
   pushSwitchUp(bench, 0, t + 350);
 
-  // 3) Short-tap mechanical double-click (hold 30 ms, gap 32 ms -> Down->Down = 62 ms < 80 ms)
   t += 1000;
   pushSwitchDown(bench, 0, t);
   pushSwitchUp(bench, 0, t + 30);
@@ -356,25 +331,20 @@ test('createSwitchBench supports unbounded counts, dual-criteria bounce/double d
   assert.equal(slowDbl.reason, 'double');
   pushSwitchUp(bench, 0, t + 100);
 
-  // 4) Single bad press hitting BOTH Up->Down (5 ms) and Down->Down (43 ms) counts ONCE in doubleHits
   const bothHit = pushSwitchDown(bench, 0, t + 105);
   assert.equal(bothHit.isChatter, true);
   assert.equal(bothHit.isDouble, true);
   assert.equal(bothHit.reason, 'bounce');
-  // Micro-hold 4 ms on release
   const micro = pushSwitchUp(bench, 0, t + 109);
   assert.equal(micro.isMicro, true);
 
-  // 5) Transient reset on blur preserves accumulated stats
   pushSwitchDown(bench, 2, t + 500);
   resetSwitchTransient(bench);
 
-  // 6) Scroll wheel: normal down-then-up sequence has 0 glitches; rapid down->up->down sandwich flags reverse glitch
   assert.equal(pushWheelTick(bench, 120, 5000).isReverse, false);
   assert.equal(pushWheelTick(bench, 120, 5040).isReverse, false);
   assert.equal(pushWheelTick(bench, -120, 5080).isReverse, false);
   assert.equal(pushWheelTick(bench, -120, 5120).isReverse, false);
-  // Intentional change complete -> now inject real encoder bounce (down -> stray up -> down within 70 ms)
   assert.equal(pushWheelTick(bench, 120, 6000).isReverse, false);
   assert.equal(pushWheelTick(bench, -120, 6035).isReverse, false);
   assert.equal(pushWheelTick(bench, 120, 6070).isReverse, true);
@@ -392,11 +362,8 @@ test('createSwitchBench supports unbounded counts, dual-criteria bounce/double d
   assert.equal(snap.wheel.down, 4);
   assert.equal(snap.wheel.up, 3);
   assert.equal(snap.wheel.reverseCount, 1);
-  // Active anomalies ordered most-recent first (reverse -> micro -> bounce -> double)
   assert.deepEqual(snap.activeAnomalies, ['reverse', 'micro', 'bounce', 'double']);
 
-  // Live threshold re-evaluation: lowering threshold to 15 ms (bounce=15 ms) clears slow 62 ms double-click
-  // while keeping 5 ms / 6 ms bounces and 4 ms micro-hold intact
   const stricter = recomputeSwitchBench(bench, {doubleClickMs: 15, chatterMs: 15});
   assert.equal(stricter.byButton[0].presses, 305);
   assert.equal(stricter.byButton[0].doubleHits, 2);
@@ -405,7 +372,6 @@ test('createSwitchBench supports unbounded counts, dual-criteria bounce/double d
   assert.equal(stricter.byButton[0].microHoldCount, 1);
   assert.deepEqual(stricter.activeAnomalies, ['reverse', 'micro', 'bounce']);
 
-  // Raising threshold back to 80 ms restores the 62 ms double-click without losing any history
   const restored = recomputeSwitchBench(bench, {doubleClickMs: 80, chatterMs: 25});
   assert.equal(restored.byButton[0].doubleHits, 3);
   assert.deepEqual(restored.activeAnomalies, ['reverse', 'micro', 'bounce', 'double']);
@@ -450,7 +416,6 @@ test('peek automatically retries transient 0xA2 SPI-busy replies and surfaces cl
   device.collections = [{usagePage: 0xffff, featureReports: [{reportId: 0, items: [{reportCount: 64, reportSize: 8}]}]}];
   const origSend = device.sendFeatureReport.bind(device);
 
-  // Inject transient 0xA2 collisions on the first 2 reads of reg 00:08 and 00:40
   const busyCounts = new Map([['0:8', 2], ['0:64', 2]]);
   let peekAttempts = 0;
   device.sendFeatureReport = async (id, pkt) => {
@@ -475,13 +440,11 @@ test('peek automatically retries transient 0xA2 SPI-busy replies and surfaces cl
     assert.equal(store.state.opticalDiag.mode, 0x83);
     assert.equal(peekAttempts, OPTICAL_DIAG_REGS.length + 4);
 
-    // Persistent 0xA2 (e.g., mouse resting) reports clear user-facing error instead of raw 0xA2
     busyCounts.set('0:0', 99);
     await store.readOpticalDiagnostics();
     assert.equal(store.state.hasError, true);
     assert.equal(store.state.message, '传感器正忙或处于休眠态，请轻移鼠标唤醒后重试');
 
-    // Non-0xA2 rejection (e.g., 0xA3 unsupported) fails immediately without retrying
     let a3Attempts = 0;
     device.sendFeatureReport = async (id, pkt) => {
       await origSend(id, pkt);

@@ -51,13 +51,11 @@ test('normalization handles DataView offsets, native 65-byte, and legacy Chromiu
   assert.deepEqual([...normalize(new DataView(storage.buffer, 1, 7))], [0xa1, 0, 2, 1, 0, 0x85, 1]);
   const native = new Uint8Array(65); native.set(storage.slice(1, 8), 1);
   assert.deepEqual([...normalize(native)], [0xa1, 0, 2, 1, 0, 0x85, 1]);
-  // Legacy Windows Chromium (e.g. Edge 117 before kHidGetFeatureReportFix): 64-byte buffer with leading 0x00 report ID
   for (const status of [0xa1, 0xa2, 0xa3]) {
     const legacy = new Uint8Array(64);
     legacy.set([0, status, 0, 2, 1, 0, 0x85, 1], 0);
     assert.deepEqual([...normalize(new DataView(legacy.buffer))], [status, 0, 2, 1, 0, 0x85, 1]);
   }
-  // Longest HyperLuna reply (62-byte receiver AFH spectrum, payload len 56) still fits inside 63 remaining bytes
   const legacyAfh = new Uint8Array(64);
   legacyAfh.set([0, 0xa1, 0, 1, 56, 0, 0x85, 0x41, 0x46, 1], 0);
   legacyAfh[62] = 0x5c;
@@ -65,7 +63,6 @@ test('normalization handles DataView offsets, native 65-byte, and legacy Chromiu
   assert.equal(normAfh.length, 62);
   assert.equal(normAfh[0], 0xa1);
   assert.equal(normAfh[61], 0x5c);
-  // Idle/in-progress 64-byte buffers with leading 0x00 (status 0x00 or 0xA0) stay unshifted and rejected by matches()
   const idle = new Uint8Array(64);
   assert.equal(matches(normalize(idle), 0x81, new Array(16).fill(0), 0), false);
   const busy = new Uint8Array(64); busy.set([0, 0xa0, 0, 2, 1, 0, 0x85, 1], 0);
@@ -105,7 +102,6 @@ test('HidTransport and LunaClient interoperate with legacy Windows Chromium 64-b
     }
     await t.close();
   }
-  // Stock firmware 0xA3 rejection under Edge 117 shifted 64-byte buffer must return status 0xA3, not timeout
   const stockDev = wrapLegacyEdge117(new DemoDevice({productId: 0x0032}));
   const origSend = stockDev.sendFeatureReport.bind(stockDev);
   stockDev.sendFeatureReport = async (id, data) => {
@@ -134,7 +130,6 @@ test('cached extension replies must echo operation, profile, full write or regis
   assert.equal(matches(peek.slice(0, 12), 126, [76, 70, 1, 7, 24, 122]), false);
   assert.equal(matches(Uint8Array.from([0xa1, 0, 2, 2, 1, 128, 2, 64]), 128, [1, 0]), false);
   assert.equal(matches(Uint8Array.from([0xa1, 0, 2, 2, 0, 0x83, 1, 95]), 0x83, [0, 0], 0), true);
-  // Receiver cmd=0x85 must distinguish 'AF' (sub 0/2/5), 'LQ' (sub 1/3), and 'PH' (sub 4) so stale cache never leaks
   const fakeAf = new Uint8Array(62); fakeAf.set([0xa1, 0, 1, 56, 0, 0x85, 0x41, 0x46, 1]);
   const fakeLq = new Uint8Array(36); fakeLq.set([0xa1, 0, 1, 30, 0, 0x85, 0x4c, 0x51, 1]);
   const fakePh = new Uint8Array(14); fakePh.set([0xa1, 0, 1, 8, 0, 0x85, 0x50, 0x48, 1, 1, 95, 0, 95, 1]);
@@ -235,7 +230,6 @@ test('read timeouts can retry; writes are never automatically resent', async () 
   await assert.rejects(t.exchange(126, [76, 70, 1, 1, 1]), RequestTimeout); assert.equal(d.sends, 3);
   d.sends = 0;
   await assert.rejects(t.exchange(126, [76, 70, 1, 6, 24, 122, 138]), RequestTimeout); assert.equal(d.sends, 1);
-  // Receiver cmd=0x85: subcmd 0x01 (LQ read) & 0x04 (PH read) retry; subcmd 0x02/0x03/0x05 never retry!
   d.sends = 0;
   await assert.rejects(t.exchange(0x85, [1], 0, 1), RequestTimeout); assert.equal(d.sends, 3);
   d.sends = 0;
@@ -246,7 +240,6 @@ test('read timeouts can retry; writes are never automatically resent', async () 
   await assert.rejects(t.exchange(0x85, [3], 0, 1), RequestTimeout); assert.equal(d.sends, 1);
   d.sends = 0;
   await assert.rejects(t.exchange(0x85, [5, 56, 0], 0, 1), RequestTimeout); assert.equal(d.sends, 1);
-  // Mouse op=12 (QUIET_WINDOW) is mutating and NEVER retries!
   d.sends = 0;
   await assert.rejects(t.exchange(0x7e, [76, 70, 1, 12, 26]), RequestTimeout); assert.equal(d.sends, 1);
   await t.close();
@@ -285,7 +278,6 @@ test('in-memory Rev 54 + Receiver V6 reads, writes, registers, and AFH/LQ teleme
   assert.ok(afh && afh.version === 1 && afh.activeCh === 2476 && afh.chTable.length === 5 && afh.spectrum.length === 38);
   assert.equal(afh.spectrum[0].mhz, 2404); assert.equal(afh.spectrum[37].mhz, 2478);
   assert.equal(afh.hopCount, 0); assert.equal(afh.scanCount, 1); assert.equal(afh.flags.v4Capable, true);
-  // Receiver V6 subcmds: 0x01 live link quality, 0x02 manual 128-pass rescan, 0x03 atomic counter reset
   const lq = await c.receiverLinkQuality();
   assert.ok(lq && lq.version === 1 && lq.linkActive === true && lq.activeCh === 2476);
   assert.equal(lq.emaDbm, -47); assert.equal(lq.lastDbm, -47); assert.equal(lq.bestDbm, -44); assert.equal(lq.worstDbm, -52);
@@ -296,19 +288,16 @@ test('in-memory Rev 54 + Receiver V6 reads, writes, registers, and AFH/LQ teleme
   const resetLq = await c.resetReceiverLinkCounters();
   assert.equal(resetLq.hopCount, 0); assert.equal(resetLq.crcErrCount, 0); assert.equal(resetLq.rxOkCount, 0);
   assert.equal(resetLq.emaDbm, null); assert.equal(resetLq.linkActive, true);
-  // Unlinked/idle state reports actual search channel & chIdx=0xFF
   t.device.receiverAfh.linkActive = false;
   const idleAfh = await c.receiverAfh();
   const idleLq = await c.receiverLinkQuality();
   assert.equal(idleAfh.linkActive, false); assert.equal(idleAfh.activeCh, 2433); assert.equal(idleAfh.chIdx, 0xff);
   assert.equal(idleLq.linkActive, false); assert.equal(idleLq.activeCh, 2433); assert.equal(idleLq.chIdx, 0xff);
   t.device.receiverAfh.linkActive = true;
-  // Stock receiver rejecting cmd=0x85 returns null gracefully
   t.device.receiverAfh = null;
   assert.equal(await c.receiverAfh(), null);
   assert.equal(await c.receiverLinkQuality(), null);
   await t.close();
-  // Wired device (target=0) skips cmd=0x85 cleanly and returns null
   const wired = new DemoDevice(); wired.productId = 0x0032;
   const tw = new HidTransport(wired, {interval: 1}), cw = new LunaClient(tw, definitions);
   assert.equal(await cw.receiverAfh(), null);
@@ -327,7 +316,6 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   await assert.rejects(c.requestMouseQuietWindow(510), /50–500 ms/);
   await t.close();
 
-  // Store coordinated rescan: linked Rev 54 sends op=12 BEFORE 0x85 0x02; idle skips op=12
   const runStoreScan = async linkActive => {
     const dev = new DemoDevice();
     dev.receiverAfh.linkActive = linkActive;
@@ -355,7 +343,6 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   const idle = await runStoreScan(false);
   assert.deepEqual(idle.order, ['rx85:1', 'rx85:2', 'rx85:1']);
 
-  // guard() exclusivity during rescan + honest reporting on op=12 rejection & window overrun
   const devGuard = new DemoDevice();
   devGuard.collections = [{usagePage: 0xffff, featureReports: [{reportId: 0, items: [{reportCount: 64, reportSize: 8}]}]}];
   const origSendG = devGuard.sendFeatureReport.bind(devGuard);
@@ -372,7 +359,6 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   await storeG.rescanReceiverAfh();
   assert.equal(batteryDuringRescan, 0, 'guard() allowed concurrent HID traffic during quiet rescan!');
 
-  // 1. op=12 rejection (0xA2): MUST abort BEFORE sending 0x85/0x02, preserve hop table, offer explicit force rescan
   const scanCountBeforeAbort = devGuard.receiverAfh.scanCount;
   const tableBeforeAbort = [...storeG.state.receiverAfh.chTable];
   let abortedRescanSent = 0;
@@ -392,7 +378,6 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   assert.equal(storeG.state.receiverRescanNeedsForce, true);
   assert.match(storeG.state.message, /已中止扫频/);
 
-  // 1b. op=12 timeout (RequestTimeout): MUST abort BEFORE sending 0x85/0x02 and preserve hop table
   storeG.state.receiverRescanNeedsForce = false;
   devGuard.sendFeatureReport = async (id, p) => {
     if (p[5] === 0x7e && p[9] === 12) {
@@ -408,7 +393,6 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   assert.equal(storeG.state.receiverRescanNeedsForce, true);
   assert.match(storeG.state.message, /已中止扫频/);
 
-  // 2. op=12 slow start (> 135 ms): MUST abort BEFORE sending 0x85/0x02 and preserve hop table
   devGuard.sendFeatureReport = async (id, p) => {
     if (p[5] === 0x7e && p[9] === 12) {
       await new Promise(r => setTimeout(r, 120));
@@ -422,7 +406,6 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   assert.equal(storeG.state.receiverRescanNeedsForce, true);
   assert.match(storeG.state.message, /启动耗时过长/);
 
-  // 3. Explicit forced rescan skips op=12, updates hop table, marks quality='forced', clears needsForce
   let forcedOp12Sent = 0;
   devGuard.sendFeatureReport = async (id, p) => {
     if (p[5] === 0x7e && p[9] === 12) forcedOp12Sent++;
@@ -435,7 +418,6 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   assert.equal(storeG.state.receiverRescanNeedsForce, false);
   assert.match(storeG.state.message, /强制普通/);
 
-  // 4. Armed in time but sweep ends > 515 ms: new table already applied, honestly marked unconfirmed
   devGuard.sendFeatureReport = async (id, p) => {
     if (p[2] === 1 && p[5] === 0x85 && p[6] === 2) {
       await new Promise(r => setTimeout(r, 520));
@@ -446,7 +428,6 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   assert.equal(storeG.state.receiverRescanQuality, 'unconfirmed');
   assert.match(storeG.state.message, /未确认纯净/);
 
-  // optical exclusivity + cached 3s chTable mismatch & generation alignment + u16 rollover
   devGuard.sendFeatureReport = origSendG;
   storeG.state.opticalDiagBusy = true;
   let scansWhileOpticalBusy = 0;
@@ -478,7 +459,6 @@ test('Rev 54 quietWindow coordinates silent mouse window before Receiver V6 resc
   await storeG.readReceiverLinkQuality();
   assert.equal(afReads, 2, 'Cached 3s chTable change without scanCount bump did not refresh AF!');
   assert.equal(storeG.state.receiverAfh.chTable[0], 2472);
-  // Zero-packet interval -> receiverLqCrcRatePct must be null (no sample), NOT 0%!
   await new Promise(r => setTimeout(r, 220));
   await storeG.readReceiverLinkQuality();
   assert.equal(storeG.state.receiverLqRateHz, 0);
@@ -497,18 +477,15 @@ test('Receiver cmd=0x85 subcmd=0x05 manual channel pin, mode=0/1, bit 6 separati
   const t = new HidTransport(dev, {interval: 1});
   const c = new LunaClient(t, definitions);
 
-  // Input validation rejects odd/out-of-range channels and invalid modes
   for (const [mhz, mode] of [[2402, 0], [2405, 0], [2480, 0], [2456, 2], [2456, -1]]) {
     await assert.rejects(c.pinReceiverChannel(mhz, mode));
   }
 
-  // Initial AFH has bit 6 (manualPin) and bit 3 (manualScan) clear
   const initAfh = await c.receiverAfh();
   assert.equal(initAfh.flags.manualPin, false);
   assert.equal(initAfh.flags.manualScan, false);
   assert.deepEqual(initAfh.chTable, [2476, 2424, 2464, 2412, 2442]);
 
-  // mode=0 prepends new channel and preserves 4 backups, setting bit 6 only
   const pinNew = await c.pinReceiverChannel(2456, 0);
   assert.deepEqual(pinNew.chTable, [2456, 2476, 2424, 2464, 2412]);
   assert.equal(pinNew.activeCh, 2456);
@@ -519,25 +496,21 @@ test('Receiver cmd=0x85 subcmd=0x05 manual channel pin, mode=0/1, bit 6 separati
   assert.equal(lqAfterPin.flags.manualPin, true);
   assert.equal(lqAfterPin.flags.manualScan, false);
 
-  // mode=0 on an existing backup promotes it to slot 0 without duplicating
   const pinExisting = await c.pinReceiverChannel(2424, 0);
   assert.deepEqual(pinExisting.chTable, [2424, 2456, 2476, 2464, 2412]);
   assert.equal(pinExisting.flags.manualPin, true);
 
-  // mode=1 fills all 5 slots with the single target channel
   const pinLock = await c.pinReceiverChannel(2478, 1);
   assert.deepEqual(pinLock.chTable, [2478, 2478, 2478, 2478, 2478]);
   assert.equal(pinLock.activeCh, 2478);
   assert.equal(pinLock.flags.manualPin, true);
 
-  // subcmd=0x02 rescan clears bit 6 (manualPin), sets bit 3 (manualScan), and restores diverse AFH table
   const restored = await c.rescanReceiverAfh();
   assert.equal(restored.flags.manualPin, false);
   assert.equal(restored.flags.manualScan, true);
   assert.deepEqual(restored.chTable, [2476, 2424, 2464, 2412, 2442]);
   await t.close();
 
-  // Wired device rejects pinReceiverChannel cleanly
   const wired = new DemoDevice();
   wired.productId = 0x0032;
   const tw = new HidTransport(wired, {interval: 1});
@@ -545,7 +518,6 @@ test('Receiver cmd=0x85 subcmd=0x05 manual channel pin, mode=0/1, bit 6 separati
   await assert.rejects(cw.pinReceiverChannel(2456, 0), /2\.4G/);
   await tw.close();
 
-  // Store flow: mode=0, mode=1, autonomous bit-6 clear detected on LQ poll, and 0xA3 old-firmware degradation
   const devStore = new DemoDevice();
   devStore.collections = [{usagePage: 0xffff, featureReports: [{reportId: 0, items: [{reportCount: 64, reportSize: 8}]}]}];
   const store = createDriverStore(definitions, {acquireDeviceLock: async () => () => {}});
@@ -561,7 +533,6 @@ test('Receiver cmd=0x85 subcmd=0x05 manual channel pin, mode=0/1, bit 6 separati
   assert.deepEqual(store.state.receiverAfh.chTable, [2478, 2478, 2478, 2478, 2478]);
   assert.match(store.state.message, /锁定单信道 2478 MHz/);
 
-  // Autonomous recovery clears bit 6 without bumping scanCount -> LQ poll must trigger full AF refresh
   let afRefreshes = 0;
   const origSend = devStore.sendFeatureReport.bind(devStore);
   devStore.sendFeatureReport = async (id, p) => {
@@ -576,7 +547,6 @@ test('Receiver cmd=0x85 subcmd=0x05 manual channel pin, mode=0/1, bit 6 separati
   assert.equal(store.state.receiverAfh.flags.manualPin, false);
   assert.deepEqual(store.state.receiverAfh.chTable, [2478, 2450, 2424, 2468, 2438]);
 
-  // Older receiver returning 0xA3 for subcmd=0x05 degrades cleanly and resets on manual readReceiverAfh
   devStore.sendFeatureReport = async (id, p) => {
     if (p[2] === 1 && p[5] === 0x85 && p[6] === 5) {
       devStore.reply.fill(0);
@@ -603,11 +573,9 @@ test('Rev 54 customizable Lift & Landing Guard encodes canonically, validates bo
   assert.equal(def.airborneFloorMs, 8);
   assert.equal(def.airborneLockout, false);
 
-  // Canonical defaults keep raw[14]=0, raw[15]=0, raw[2]=0
   const encDef = encodeProfile(base, def, 34);
   assert.deepEqual([encDef[2], encDef[14], encDef[15]], [0, 0, 0]);
 
-  // Custom hold + custom floor + 5-key mask
   const encCustom = encodeProfile(base, {
     ...def, landingHoldMs: 60, airborneFloorMs: 20, airborneLockout: false, landingMask: 0x1f
   }, 34);
@@ -616,7 +584,6 @@ test('Rev 54 customizable Lift & Landing Guard encodes canonically, validates bo
     ...decodeProfile(base), landingHoldMs: 60, airborneFloorMs: 20, airborneLockout: false, landingMask: 0x1f
   });
 
-  // Airborne lockout (255) + 0 ms hold + master OFF preserves custom settings
   const encLockOff = encodeProfile(base, {
     ...def, landingProtection: false, landingHoldMs: 0, airborneLockout: true, landingMask: 0x05
   }, 34);
@@ -628,7 +595,6 @@ test('Rev 54 customizable Lift & Landing Guard encodes canonically, validates bo
   assert.equal(decLockOff.airborneFloorMs, 8);
   assert.equal(decLockOff.landingMask, 0x05);
 
-  // Validation rejects out-of-range / fractional inputs and malformed raw packets
   for (const bad of [
     {landingHoldMs: -1}, {landingHoldMs: 101}, {landingHoldMs: 12.5},
     {airborneFloorMs: -1}, {airborneFloorMs: 101}, {airborneFloorMs: 4.5},
@@ -642,7 +608,6 @@ test('Rev 54 customizable Lift & Landing Guard encodes canonically, validates bo
   const badRaw4 = base.slice(); badRaw4[14] = 0x80; badRaw4[2] = 200; assert.throws(() => validateRawLandingGuard(badRaw4));
   const badRaw5 = base.slice(); badRaw5[1] = 2; assert.throws(() => validateRawLandingGuard(badRaw5));
 
-  // DemoDevice enforces Rev 54 op=2 validation and Vue store stages, translates, saves, and resets cleanly
   const dev = new DemoDevice();
   dev.collections = [{usagePage: 0xffff, featureReports: [{reportId: 0, items: [{reportCount: 64, reportSize: 8}]}]}];
   const store = createDriverStore(definitions, {acquireDeviceLock: async () => () => {}});
@@ -680,7 +645,6 @@ test('Rev 54 customizable Lift & Landing Guard encodes canonically, validates bo
   await store.applyPendingChanges();
   assert.deepEqual([dev.slots[0][2], dev.slots[0][14], dev.slots[0][15]], [0, 0, 0]);
 
-  // Valid non-canonical Lift Guard bytes [raw[2]=8, raw[14]=0x8e, raw[15]=28] MUST NOT trigger op=2 on unrelated legacy edit!
   dev.slots[0][2] = 8; dev.slots[0][14] = 0x8e; dev.slots[0][15] = 28;
   await store.readConfig();
   let op2Sent = 0;
@@ -696,7 +660,6 @@ test('Rev 54 customizable Lift & Landing Guard encodes canonically, validates bo
   assert.deepEqual([dev.slots[0][2], dev.slots[0][14], dev.slots[0][15]], [8, 0x8e, 28]);
   await store.disconnect();
 
-  // putProfile & DemoDevice reject raw[1]=2, raw[4]=2, raw[5]=0x01/0xA0, timing>1000, FPS=35, extra op=2 arg
   const devV = new DemoDevice();
   const tV = new HidTransport(devV, {interval: 1}), cV = new LunaClient(tV, definitions);
   await cV.info();
@@ -765,7 +728,6 @@ test('1-4 slot JSON export/import and one-click slot copy validate, confirm, and
   const store = createDriverStore(definitions, {acquireDeviceLock: async () => () => {}});
   await store.attach(dev);
 
-  // Configure distinct settings on Slot 1 (split X/Y DPI, Rev 54 reducedSmoothing, Lift Guard, per-button debounce, angle, sleep)
   store.setActiveDpiValue(1600, 'x');
   store.setActiveDpiValue(1200, 'y');
   store.state.draft.fps = 7;
@@ -779,7 +741,6 @@ test('1-4 slot JSON export/import and one-click slot copy validate, confirm, and
   await store.applyPendingChanges();
   assert.equal(store.dirty.value, false);
 
-  // 1. Export all 4 slots into canonical JSON
   const backup = await store.buildAllProfilesBackup();
   assert.equal(backup.format, 'hyperluna-profiles-v1');
   assert.deepEqual(Object.keys(backup.slots).sort(), ['1', '2', '3', '4']);
@@ -793,7 +754,6 @@ test('1-4 slot JSON export/import and one-click slot copy validate, confirm, and
   assert.equal(backup.slots['1'].sleepSeconds, 600);
   assert.equal(backup.slots['1'].angleTune, -5);
 
-  // 2. Copy Slot 1 -> Slot 2 (single-slot copy opens field-level confirmation modal)
   await store.prepareCopySlot([2]);
   assert.equal(store.state.reviewVisible, true);
   assert.equal(store.state.reviewKicker, 'PROFILE COPY');
@@ -807,12 +767,10 @@ test('1-4 slot JSON export/import and one-click slot copy validate, confirm, and
   assert.deepEqual(Array.from(dev.slots[1]), Array.from(dev.slots[0]));
   assert.deepEqual(Array.from(dev.buttons[1][1]), Array.from(dev.buttons[0][1]));
 
-  // Re-copying identical Slot 1 -> Slot 2 is a safe no-op
   await store.prepareCopySlot([2]);
   assert.equal(store.state.reviewVisible, false);
   assert.equal(store.state.message, '目标槽位与当前配置已完全一致，无需复制。');
 
-  // 3. Multi-slot copy Slot 1 -> Slots 3 & 4
   await store.prepareCopySlot([3, 4]);
   assert.equal(store.state.reviewVisible, true);
   assert.equal(store.state.reviewRows.length, 2);
@@ -820,7 +778,6 @@ test('1-4 slot JSON export/import and one-click slot copy validate, confirm, and
   assert.deepEqual(dev.dpiStages[2][2], [1600, 1200]);
   assert.deepEqual(dev.dpiStages[3][2], [1600, 1200]);
 
-  // 4. Import backup back onto modified mouse -> restores Slot 2/3/4 back to backup defaults
   const fakeFile = obj => ({
     size: JSON.stringify(obj).length,
     text: async () => JSON.stringify(obj)
@@ -836,12 +793,10 @@ test('1-4 slot JSON export/import and one-click slot copy validate, confirm, and
   assert.equal(dev.angleTune[1], 0);
   assert.deepEqual(dev.dpiStages[0][2], [1600, 1200]);
 
-  // 5. Importing identical backup again is a clean no-op
   await store.prepareImportProfiles(fakeFile(backup));
   assert.equal(store.state.reviewVisible, false);
   assert.equal(store.state.message, '导入配置与鼠标当前配置一致，无需写入。');
 
-  // 6. Malformed format / invalid slot key are rejected without opening modal
   await store.prepareImportProfiles(fakeFile({format: 'wrong', slots: {}}));
   assert.equal(store.state.hasError, true);
   assert.equal(store.state.reviewVisible, false);
@@ -850,7 +805,6 @@ test('1-4 slot JSON export/import and one-click slot copy validate, confirm, and
   assert.equal(store.state.hasError, true);
   assert.equal(store.state.reviewVisible, false);
 
-  // 7. Dirty draft blocks copy/export/import
   store.setActiveDpiValue(2000, 'x');
   assert.equal(store.dirty.value, true);
   await store.prepareCopySlot([2]);
@@ -859,7 +813,6 @@ test('1-4 slot JSON export/import and one-click slot copy validate, confirm, and
   store.discardChanges();
   await store.disconnect();
 
-  // 8. Wired USB (PID 0x0032) rejects importing >1000 Hz wireless backup cleanly
   const devWired = new DemoDevice();
   devWired.productId = 0x0032;
   devWired.legacy.forEach(l => { l.polling = 1; });
@@ -874,7 +827,6 @@ test('1-4 slot JSON export/import and one-click slot copy validate, confirm, and
 });
 
 test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store diffs, backup gating, and non-canonical preservation', async () => {
-  // Exhaustive 256-value raw[3] validation (Rev 56 vs Rev 61)
   const base = Uint8Array.from([7, 0, 0, 0, 1, 0x9f, 0, 0, 15, 0, 0, 0, 100, 0, 0, 0]);
   for (let b = 0; b < 256; b++) {
     const expectedFs = b === 2 || (b >= 0x40 && b <= 0x7f);
@@ -896,7 +848,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
       assert.throws(() => validateRawLandingGuard(probe));
     }
   }
-  // Revision-specific gating on raw[3]
   const rawOff = base.slice(); rawOff[3] = 1;
   const rawCustom = base.slice(); rawCustom[3] = 0x80 | 80;
   assert.throws(() => validateRawProfile(rawOff, 34, 54));
@@ -904,7 +855,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
   assert.throws(() => validateRawProfile(rawCustom, 34, 55));
   assert.doesNotThrow(() => validateRawProfile(rawCustom, 34, 56));
 
-  // Wrap-around signed error math on 125 us period
   assert.equal(wrapPhaseErrorUs(95, 95), 0);
   assert.equal(wrapPhaseErrorUs(0, 124), 1);
   assert.equal(wrapPhaseErrorUs(124, 0), -1);
@@ -912,7 +862,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
   assert.equal(wrapPhaseErrorUs(32, 95), 62);
   assert.equal(wrapPhaseErrorUs(33, 95), -62);
 
-  // encodeProfile / decodeProfile canonicalization & bounds
   const def = {...decodeProfile(base), buttons: fiveEnabled()};
   assert.equal(def.phaseLock, true);
   assert.equal(def.phaseTargetUs, PHASE_TARGET_DEFAULT);
@@ -930,7 +879,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
     assert.throws(() => encodeProfile(base, {...def, ...bad}, 34));
   }
 
-  // decodeReceiverPhaseSync & client.receiverPhaseSync()
   const fakePhReply = Uint8Array.from([0xa1, 0, 1, 8, 0, 0x85, 0x50, 0x48, 1, 1, 95, 241, 80, 42]);
   assert.deepEqual(decodeReceiverPhaseSync(fakePhReply), {
     version: 1, usbHsLocked: true, targetPhaseUs: 95, lastErrUs: -15, lastPhaseUs: 80, phaseAckCount: 42
@@ -939,7 +887,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
   assert.equal(decodeReceiverPhaseSync(fakePhUnlocked).lastPhaseUs, null);
   assert.equal(decodeReceiverPhaseSync(fakePhUnlocked).usbHsLocked, false);
 
-  // Full Rev 56 store round-trip + live 'PH' update + non-canonical 0xDF preservation + backup export/import
   const dev56 = new DemoDevice({implementationRevision: 56});
   dev56.collections = [{usagePage: 0xffff, featureReports: [{reportId: 0, items: [{reportCount: 64, reportSize: 8}]}]}];
   const store56 = createDriverStore(definitions, {acquireDeviceLock: async () => () => {}});
@@ -948,7 +895,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
   assert.equal(store56.state.receiverPhase.usbHsLocked, true);
   assert.equal(store56.state.receiverPhase.lastPhaseUs, 95);
 
-  // 1. Disable Phase Lock -> single diff row, writes raw[3]=1
   store56.state.draft.phaseLock = false;
   assert.deepEqual(
     store56.pendingChanges.value.rows.map(r => [r.name, r.before, r.after]),
@@ -958,7 +904,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
   assert.equal(dev56.slots[0][3], 1);
   assert.equal(store56.dirty.value, false);
 
-  // 2. Re-enable with custom target 80 us -> 2 diff rows, writes raw[3]=0xD0, refreshes receiverPhase to 80 us
   store56.state.draft.phaseLock = true;
   store56.state.draft.phaseTargetUs = 80;
   assert.deepEqual(
@@ -970,20 +915,17 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
   assert.equal(store56.state.receiverPhase.lastPhaseUs, 80);
   assert.equal(wrapPhaseErrorUs(store56.state.receiverPhase.lastPhaseUs, 80), 0);
 
-  // 3. Copy Slot 1 -> Slot 2 preserves custom phase target
   await store56.prepareCopySlot([2]);
   assert.equal(store56.state.reviewVisible, true);
   await store56.confirmReview();
   assert.equal(dev56.slots[1][3], 0x80 | 80);
 
-  // 4. Export backup includes phaseLock & phaseTargetUs
   const backup56 = await store56.buildAllProfilesBackup();
   assert.equal(backup56.firmware.phaseLock, true);
   assert.equal(backup56.firmware.customPhaseTarget, true);
   assert.equal(backup56.slots['1'].phaseLock, true);
   assert.equal(backup56.slots['1'].phaseTargetUs, 80);
 
-  // 5. Valid non-canonical raw[3]=0xDF (0x80|95) must NOT trigger op=2 on unrelated legacy edit
   dev56.slots[0][3] = 0x80 | 95;
   await store56.readConfig();
   let op2Count = 0;
@@ -998,7 +940,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
   assert.equal(dev56.slots[0][3], 0x80 | 95);
   dev56.sendFeatureReport = origSend56;
 
-  // 6. Manual readReceiverPhase works and degrades to null on non-Tier2 V6 receiver
   dev56.receiverPhaseSync.lastPhaseUs = 94;
   await store56.readReceiverPhase({silent: false});
   assert.equal(store56.state.receiverPhase.lastPhaseUs, 94);
@@ -1007,7 +948,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
   assert.equal(store56.state.receiverPhase, null);
   await store56.disconnect();
 
-  // 7. Rev 55 mouse supports phaseLock ON/OFF (0/1) but rejects custom target backup import
   const dev55 = new DemoDevice({implementationRevision: 55});
   dev55.collections = [{usagePage: 0xffff, featureReports: [{reportId: 0, items: [{reportCount: 64, reportSize: 8}]}]}];
   const store55 = createDriverStore(definitions, {acquireDeviceLock: async () => () => {}});
@@ -1021,7 +961,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
   assert.match(store55.state.message, /Rev 56/);
   await store55.disconnect();
 
-  // 8. Rev 54 mouse rejects importing Rev 56 custom-phase backup cleanly, accepts default backup
   const dev54 = new DemoDevice({implementationRevision: 54});
   dev54.collections = [{usagePage: 0xffff, featureReports: [{reportId: 0, items: [{reportCount: 64, reportSize: 8}]}]}];
   const store54 = createDriverStore(definitions, {acquireDeviceLock: async () => () => {}});
@@ -1039,7 +978,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
   assert.equal(dev54.slots[1][3], 0);
   await store54.disconnect();
 
-  // 9. Wired USB returns null for receiverPhaseSync()
   const wired = new DemoDevice({implementationRevision: 56});
   wired.productId = 0x0032;
   const tw = new HidTransport(wired, {interval: 1}), cw = new LunaClient(tw, definitions);
@@ -1049,7 +987,6 @@ test('Rev 55/56 USB Phase Lock raw[3] encoding, receiver PH telemetry, store dif
 });
 
 test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cleanly on Rev <= 56, and integrates in store', async () => {
-  // 1. Direct decoder verification (signed slew/err, lock_ttl gating, custom raw[3], slot 1..4, rejects malformed)
   const validReply = Uint8Array.from([
     0xa1, 0, 2, 12, 1, 0x7e, 0x4c, 0x46, 1, 0x12,
     1, (256 - 5) & 0xff, 187, (256 - 2) & 0xff, 1, 0x80 | 80, 3, 42
@@ -1067,14 +1004,11 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
     activeSlot: 3,
     acceptedSeq: 42
   });
-  // Truthful lock gating: lockTtlTicks === 0 MUST yield phaseLocked === false even if raw flag byte were 1
   const expiredReply = validReply.slice(); expiredReply[12] = 0;
   assert.equal(decodeMousePhaseTelemetry(expiredReply).phaseLocked, false);
-  // Active slot OFF (raw[3] === 1)
   const offReply = validReply.slice(); offReply[14] = 0; offReply[12] = 0; offReply[15] = 1;
   assert.equal(decodeMousePhaseTelemetry(offReply).activeEnabled, false);
   assert.equal(decodeMousePhaseTelemetry(offReply).activeTargetUs, PHASE_TARGET_DEFAULT);
-  // Reject malformed version, slot, raw[3], exact length (!=18), or out-of-range v1 fields (P2-5)
   assert.throws(() => decodeMousePhaseTelemetry(validReply.slice(0, 17)));
   const overlong19 = Uint8Array.from([...validReply, 0]); overlong19[3] = 13;
   assert.throws(() => decodeMousePhaseTelemetry(overlong19));
@@ -1087,7 +1021,6 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
     const bad = validReply.slice(); bad[idx] = badVal;
     assert.throws(() => decodeMousePhaseTelemetry(bad), `expected reject for idx=${idx} val=${badVal}`);
   }
-  // Receiver PH strict v1 exact length (14 B) & field bounds, while preserving 0xFF unknown phase sentinel!
   const validPh = Uint8Array.from([0xa1, 0, 1, 8, 0, 0x85, 0x50, 0x48, 1, 1, 95, 0, 95, 7]);
   assert.equal(matches(validPh, 0x85, [4], 0), true);
   assert.equal(decodeReceiverPhaseSync(validPh).lastPhaseUs, 95);
@@ -1101,11 +1034,9 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
     assert.throws(() => decodeReceiverPhaseSync(bad), `expected PH reject for idx=${idx} val=${badVal}`);
   }
 
-  // 2. matches() accepts 18-byte Op 0x12 reply and rejects truncated 0xA1 reply
   assert.equal(matches(validReply, 0x7e, [0x4c, 0x46, 1, 0x12, 0], 1), true);
   assert.equal(matches(validReply.slice(0, 17), 0x7e, [0x4c, 0x46, 1, 0x12, 0], 1), false);
 
-  // 3. Rev 57 DemoDevice + store end-to-end: connect reads BOTH receiverPhase and mousePhase (no auto-poll!)
   const dev57 = new DemoDevice({implementationRevision: 57});
   dev57.collections = [{usagePage: 0xffff, featureReports: [{reportId: 0, items: [{reportCount: 64, reportSize: 8}]}]}];
   const store57 = createDriverStore(definitions, {acquireDeviceLock: async () => () => {}});
@@ -1116,13 +1047,11 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
   assert.equal(store57.state.mousePhase.activeEnabled, true);
   assert.equal(store57.state.mousePhase.activeTargetUs, 95);
 
-  // Disable Phase Lock on active slot 1 -> mousePhase reports activeEnabled=false, phaseLocked=false!
   store57.state.draft.phaseLock = false;
   await store57.applyPendingChanges();
   assert.equal(store57.state.mousePhase.activeEnabled, false);
   assert.equal(store57.state.mousePhase.phaseLocked, false);
 
-  // Re-enable with custom target 80 us -> mousePhase reports activeEnabled=true, activeTargetUs=80, phaseLocked=true!
   store57.state.draft.phaseLock = true;
   store57.state.draft.phaseTargetUs = 80;
   await store57.applyPendingChanges();
@@ -1130,7 +1059,6 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
   assert.equal(store57.state.mousePhase.activeTargetUs, 80);
   assert.equal(store57.state.mousePhase.phaseLocked, true);
 
-  // P2-6a: Copy slot 2 (OFF) onto active slot 1 MUST refresh mousePhase immediately (no stale locked state!)
   dev57.slots[1][3] = 1; // Slot 2 has Phase Lock OFF
   await store57.changeSlot(2);
   await store57.prepareCopySlot([1]);
@@ -1139,7 +1067,6 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
   assert.equal(store57.state.mousePhase.activeEnabled, false);
   assert.equal(store57.state.mousePhase.phaseLocked, false);
 
-  // P2-6b: Import profiles re-enabling slot 1 MUST refresh mousePhase too!
   const backup = {
     format: 'hyperluna-profiles-v1',
     slots: {
@@ -1160,7 +1087,6 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
   assert.equal(store57.state.mousePhase.activeEnabled, true);
   assert.equal(store57.state.mousePhase.phaseLocked, true);
 
-  // P2-6c + R4-4: Active slot reported by mousePhase syncs state.base.active, and changeSlot invalidates mismatched mousePhase!
   dev57.mousePhaseState.activeSlot = 3;
   await store57.readReceiverPhase({silent: false});
   assert.equal(store57.state.mousePhase.activeSlot, 3);
@@ -1173,7 +1099,6 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
   await store57.readReceiverPhase({silent: true});
   assert.equal(store57.state.mousePhase.phaseLocked, true);
 
-  // R4-4: Failed flash save invalidates stale lock immediately, and retrySave() refreshes mousePhase on success!
   dev57.saveState = 3;
   dev57.saveAttempts = 3;
   const origSaveSend = dev57.sendFeatureReport.bind(dev57);
@@ -1196,13 +1121,10 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
   assert.equal(store57.state.hasError, false);
   assert.equal(store57.state.mousePhase.activeEnabled, false);
   assert.equal(store57.state.mousePhase.phaseLocked, false);
-  // Restore slot 1 phase lock ON for subsequent checks
   store57.state.draft.phaseLock = true;
   await store57.applyPendingChanges();
   assert.equal(store57.state.mousePhase.phaseLocked, true);
 
-  // P2-6d + Minor-1 + R4-7: Single-side telemetry failure invalidates stale mousePhase, sets phaseReadError,
-  // and emits partial-failure notice (never full-success notice)!
   const origSend57 = dev57.sendFeatureReport.bind(dev57);
   dev57.sendFeatureReport = async (id, p) => {
     if (p[5] === 0x7e && p[9] === 0x12) throw Error('模拟读取中断');
@@ -1215,7 +1137,6 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
   assert.equal(store57.state.message, '已刷新接收器状态，鼠标遥测读取失败');
   dev57.sendFeatureReport = origSend57;
 
-  // Manual refresh recovers cleanly & clears phaseReadError!
   dev57.mousePhaseState.lastErrUs = -1;
   dev57.mousePhaseState.acceptedSeq = 99;
   dev57.receiverPhaseSync.lastPhaseUs = 79;
@@ -1229,8 +1150,6 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
   assert.equal(store57.state.mousePhase, null);
   assert.equal(store57.state.phaseReadError, '');
 
-  // 4. Wired USB Rev 57 (R4-5): untouched wireless high polling (64 = 4000 Hz) MUST NOT block saving unrelated
-  //    settings (e.g. Phase Lock toggle), while actively changing polling > 1000 Hz over wired is still blocked!
   const wired57 = new DemoDevice({implementationRevision: 57});
   wired57.productId = 0x0032;
   wired57.collections = [{usagePage: 0xffff, featureReports: [{reportId: 0, items: [{reportCount: 64, reportSize: 8}]}]}];
@@ -1241,13 +1160,11 @@ test('Rev 57 LF33 Op 0x12 mouse phase telemetry decodes truthfully, degrades cle
   assert.equal(storeW57.state.mousePhase.phaseLocked, false);
   assert.equal(storeW57.state.mousePhase.activeEnabled, true);
   assert.equal(storeW57.pendingChanges.value.error, '');
-  // Toggling phase lock while leaving polling untouched (64) succeeds cleanly!
   storeW57.state.draft.phaseLock = false;
   assert.equal(storeW57.pendingChanges.value.error, '');
   await storeW57.applyPendingChanges();
   assert.equal(storeW57.state.hasError, false);
   assert.equal(storeW57.state.mousePhase.activeEnabled, false);
-  // Actively changing polling to 128 (8000 Hz) over wired MUST still be blocked!
   storeW57.state.legacy.polling = 128;
   assert.match(storeW57.pendingChanges.value.error, /1000 Hz/);
   await storeW57.disconnect();
@@ -1259,7 +1176,6 @@ test('Rev 61 Optical Frame Sync mutual-exclusion encoding, Op 0x12 arg=1 telemet
   assert.equal(def.frameSync, false);
   assert.equal(def.phaseLock, true);
 
-  // Mutual exclusion in encodeProfile & decodeProfile
   assert.throws(() => encodeProfile(base, {...def, phaseLock: true, frameSync: true}, 34), /互斥/);
   const rawFs = encodeProfile(base, {...def, phaseLock: false, frameSync: true}, 34);
   assert.equal(rawFs[3], 2);
@@ -1268,18 +1184,15 @@ test('Rev 61 Optical Frame Sync mutual-exclusion encoding, Op 0x12 arg=1 telemet
   assert.equal(decFs.phaseLock, false);
   assert.equal(decFs.phaseTargetUs, PHASE_TARGET_DEFAULT);
 
-  // Preserve custom CLI-configured t_sync (0x40..0x7F) when editing unrelated fields!
   const rawCustomTs = base.slice();
   rawCustomTs[3] = 0x40 + 48; // 78 us explicit
   const decCustomTs = decodeProfile(rawCustomTs);
   assert.equal(decCustomTs.frameSync, true);
   assert.equal(decCustomTs.phaseLock, false);
   assert.equal(encodeProfile(rawCustomTs, {...decCustomTs, buttons: fiveEnabled(), fps: 8}, 34)[3], 0x40 + 48);
-  // Turning off Frame Sync writes raw[3] = 1; turning on Phase Lock writes raw[3] = 0
   assert.equal(encodeProfile(rawFs, {...decFs, buttons: fiveEnabled(), frameSync: false, phaseLock: false}, 34)[3], 1);
   assert.equal(encodeProfile(rawFs, {...decFs, buttons: fiveEnabled(), frameSync: false, phaseLock: true}, 34)[3], 0);
 
-  // Decode Op 0x12 arg=1 Frame Sync telemetry
   const fsReply = Uint8Array.from([
     0xa1, 0, 2, 12, 1, 0x7e, 0x4c, 0x46, 1, 0x12,
     1, 1, FRAME_SYNC_DEFAULT_US, 0x14, 3, 0x34, 0x12, 2
@@ -1292,7 +1205,6 @@ test('Rev 61 Optical Frame Sync mutual-exclusion encoding, Op 0x12 arg=1 telemet
     assert.throws(() => decodeMouseFrameSyncTelemetry(bad), `expected reject for idx=${idx} val=${badVal}`);
   }
 
-  // Full Rev 61 store round-trip + mutual exclusion + Op 0x12 arg=1 + backup export/import gating
   const dev61 = new DemoDevice({implementationRevision: 61});
   dev61.collections = [{usagePage: 0xffff, featureReports: [{reportId: 0, items: [{reportCount: 64, reportSize: 8}]}]}];
   const store61 = createDriverStore(definitions, {acquireDeviceLock: async () => () => {}});
@@ -1301,7 +1213,6 @@ test('Rev 61 Optical Frame Sync mutual-exclusion encoding, Op 0x12 arg=1 telemet
   assert.equal(store61.state.draft.phaseLock, true);
   assert.equal(store61.state.draft.frameSync, false);
 
-  // Enable Frame Sync (3-way sync mode -> single unified diff row: USB 相位锁 -> 光学帧同步!)
   store61.state.draft.frameSync = true;
   store61.state.draft.phaseLock = false;
   const rows = store61.pendingChanges.value.rows;
@@ -1316,7 +1227,6 @@ test('Rev 61 Optical Frame Sync mutual-exclusion encoding, Op 0x12 arg=1 telemet
   assert.equal(store61.state.mouseFrameSync.active, true);
   assert.equal(store61.state.mouseFrameSync.tSyncUs, 78);
 
-  // Export backup includes frameSync: true, and importing it onto a Rev 60 mouse is cleanly rejected!
   const backup61 = await store61.buildAllProfilesBackup();
   assert.equal(backup61.firmware.frameSync, true);
   assert.equal(backup61.slots['1'].frameSync, true);

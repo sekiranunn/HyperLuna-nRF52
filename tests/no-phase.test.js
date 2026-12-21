@@ -19,7 +19,6 @@ test('Rev 54+ exposes unified LUNA33_HYPERLUNA and rejects pre-Rev54 or retired 
     assert.equal(f.buttonCount, 5);
     for (const key of ['phase', 'phaseDiagnostics', 'phaseAudit', 'phaseReference']) assert.equal(f[key], undefined);
   }
-  // Pre-Rev54 revisions are rejected with a clear upgrade prompt
   for (const oldRev of [2, 25, 48, 51, 52, 53]) {
     const r = Uint8Array.from([161, 0, 0, 17, 1, 126, 76, 70, 1, 0, 76, 70, 51, 51, 1, 34, 32, 2, 41, 2, 5, oldRev, 7]);
     assert.throws(() => decodeFeatures(r), /v1\.0\.0/);
@@ -28,7 +27,6 @@ test('Rev 54+ exposes unified LUNA33_HYPERLUNA and rejects pre-Rev54 or retired 
   assert.equal(formatFirmwareVersion(55), 'R55');
   assert.equal(formatFirmwareVersion(61), 'v2.0.0');
   assert.equal(formatFirmwareVersion(0), '');
-  // Retired variants (including ABLOD id=6), old 19/21B replies, and legacy schema=1 are rejected
   for (const [id, mask, schema, keys] of [[1, 43, 2, 5], [3, 213, 2, 5], [4, 133, 2, 5], [5, 5, 2, 5], [6, 1, 0, 0], [2, 41, 1, 6]]) {
     const bad = Uint8Array.from([161, 0, 0, 17, 1, 126, 76, 70, 1, 0, 76, 70, 51, 51, 1, 34, 32, id, mask, schema, keys, 54, 7]);
     assert.throws(() => decodeFeatures(bad), /未识别/);
@@ -69,7 +67,6 @@ test('Vue 3 store has no removed controls; reads stay read-only and reducedSmoot
     assert.equal(store.dirty.value, false);
     assert.ok(!requests.some(p => p[5] === 126 && [2, 3, 4, 5, 6, 9, 11, 12, 13, 14, 15, 16].includes(p[9])));
     assert.equal(store.loadPreset, undefined);
-    // Rev 54 reducedSmoothing toggle maps cleanly to raw[1] (0/1) and appears in diff
     store.state.draft.reducedSmoothing = true;
     const reqReduced = store.collectDraft();
     assert.equal(reqReduced.raw[1], 1);
@@ -78,7 +75,6 @@ test('Vue 3 store has no removed controls; reads stay read-only and reducedSmoot
     assert.equal(device.slots[0][1], 1);
     assert.equal(device.regs.get('12:77'), 0x02);
 
-    // Regression: editing polling/hyper/tracking while reducedSmoothing=true must NOT reset raw[1]
     requests.length = 0;
     store.state.legacy.tracking = 1;
     await store.applyPendingChanges();
