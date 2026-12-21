@@ -1,5 +1,5 @@
 // Explicit in-memory simulator for HyperLuna Rev 54+ & Receiver V6. Never calls navigator.hid.
-import {LEGACY} from './protocol.js';
+import {LEGACY, isValidRawFrameSync, isValidRawPhaseLock, wrapPhaseErrorUs, FRAME_SYNC_DEFAULT_US} from './protocol.js';
 import {HYPERLUNA_VARIANT, MIN_REVISION} from './features.js';
 
 export const WATCH = [
@@ -67,6 +67,21 @@ export class DemoDevice {
         89, 89, 90, 90, 93, 91
       ]
     };
+    this.receiverPhaseSync = {
+      usbHsLocked: true,
+      targetPhaseUs: 95,
+      lastErrUs: 0,
+      lastPhaseUs: 95,
+      phaseAckCount: 12
+    };
+    this.mousePhaseState = {
+      slewRemUs: 0,
+      lockTtlTicks: 240,
+      lastErrUs: 0,
+      phaseLocked: true,
+      activeSlot: 1,
+      acceptedSeq: 12
+    };
     const values = [
       0x00, 0x95, 0x00, 0x4f, 69, 2, 2, 143, 112, 29, 138, 64, 144, 184, 207, 1,
       0x64, 0x90, 0x0a, 0xbf, 0x14, 0x15, 0x1e
@@ -107,13 +122,53 @@ export class DemoDevice {
           const badTimings = Array.from({length: 4}, (_, i) => view.getUint16(6 + i * 2, true)).some(n => n > 1000);
           const badMask = raw[5] !== 0 && (!(raw[5] & 0x80) || (raw[5] & 0x60));
           const flags = raw[14], hold = raw[15], air = raw[2];
-          const badLift = raw[1] > 1 || raw[3] !== 0
+          const badRaw3 = this.implementationRevision >= 61
+            ? !isValidRawPhaseLock(raw[3])
+            : this.implementationRevision >= 56
+              ? (!isValidRawPhaseLock(raw[3]) || isValidRawFrameSync(raw[3]))
+              : this.implementationRevision === 55
+                ? (raw[3] !== 0 && raw[3] !== 1)
+                : raw[3] !== 0;
+          const badLift = raw[1] > 1 || badRaw3
             || (!(flags & 0x02) && (flags & 0x7c))
             || (!(flags & 0x80) ? (hold !== 0 || air !== 0) : (hold > 100 || (air > 100 && air !== 255)));
           if (raw[0] > 34 || raw[4] > 1 || badTimings || badMask || badLift) { status = 0xa2; break; }
           this.slots[slot - 1] = raw;
           this.buttons[slot - 1][0] = args.slice(7, 15);
-          if (slot === 1) this.regs.set('12:77', raw[1] === 1 ? 0x02 : 0x90);
+          if (slot === 1) {
+            this.regs.set('12:77', raw[1] === 1 ? 0x02 : 0x90);
+            if (this.implementationRevision >= 55 && this.receiverPhaseSync && this.receiverPhaseSync.usbHsLocked) {
+              const p = this.receiverPhaseSync;
+              if (raw[3] === 0 || isValidRawFrameSync(raw[3])) {
+                p.lastPhaseUs = p.targetPhaseUs;
+                p.lastErrUs = 0;
+                p.phaseAckCount = (p.phaseAckCount + 1) & 0xff;
+              } else if (raw[3] >= 0x80 && raw[3] <= 0xfc) {
+                const target = raw[3] & 0x7f;
+                p.lastPhaseUs = target;
+                p.lastErrUs = wrapPhaseErrorUs(target, p.targetPhaseUs);
+                p.phaseAckCount = (p.phaseAckCount + 1) & 0xff;
+              } else if (raw[3] === 1) {
+                p.lastPhaseUs = 42;
+                p.lastErrUs = wrapPhaseErrorUs(42, p.targetPhaseUs);
+              }
+            }
+            if (this.implementationRevision >= 57 && this.mousePhaseState) {
+              const mp = this.mousePhaseState;
+              if (raw[3] === 1 || this.productId !== 0x0033 || !this.receiverPhaseSync?.usbHsLocked) {
+                mp.slewRemUs = 0;
+                mp.lockTtlTicks = 0;
+                mp.lastErrUs = 0;
+                mp.phaseLocked = false;
+              } else {
+                mp.slewRemUs = 0;
+                mp.lockTtlTicks = 240;
+                mp.lastErrUs = 0;
+                mp.phaseLocked = true;
+                mp.acceptedSeq = (mp.acceptedSeq + 1) & 0xff;
+              }
+            }
+          }
           payload = [...prefix, ...args];
           break;
         }
@@ -150,6 +205,32 @@ export class DemoDevice {
           if (args.length !== 1 || args[0] < 5 || args[0] > 50) { status = 0xa2; break; }
           this.lastQuietWindowMs = args[0] * 10;
           payload = [...prefix, args[0]];
+          break;
+        }
+        case 0x12: {
+          if (this.implementationRevision < 57) { status = 0xa3; break; }
+          if (args.length !== 1) { status = 0xa2; break; }
+          const mp = this.mousePhaseState;
+          const activeSlot = Math.max(1, Math.min(4, mp.activeSlot || 1));
+          const activeRaw3 = this.slots[activeSlot - 1][3];
+          const wired = this.productId === 0x0032;
+          const locked = !wired && activeRaw3 !== 1 && Boolean(this.receiverPhaseSync?.usbHsLocked) && Boolean(mp.phaseLocked) && mp.lockTtlTicks > 0;
+          if (args[0] === 0) {
+            const slewByte = locked ? ((mp.slewRemUs < 0 ? 256 + mp.slewRemUs : mp.slewRemUs) & 0xff) : 0;
+            const ttlByte = locked ? (mp.lockTtlTicks & 0xff) : 0;
+            const errByte = locked ? ((mp.lastErrUs < 0 ? 256 + mp.lastErrUs : mp.lastErrUs) & 0xff) : 0;
+            payload = [...prefix, 1, slewByte, ttlByte, errByte, locked ? 1 : 0, activeRaw3 & 0xff, activeSlot, mp.acceptedSeq & 0xff];
+          } else if (args[0] === 1 && this.implementationRevision >= 61) {
+            const poll = this.legacy[activeSlot - 1]?.polling ?? 64;
+            const eligibleRate = poll === 64 || poll === 128;
+            const fsEnabled = isValidRawFrameSync(activeRaw3);
+            const active = !wired && fsEnabled && eligibleRate && locked;
+            const tSync = activeRaw3 >= 0x40 && activeRaw3 <= 0x7f ? 30 + (activeRaw3 - 0x40) : FRAME_SYNC_DEFAULT_US;
+            const armCnt = active ? 256 : 0;
+            payload = [...prefix, 1, active ? 1 : 0, active ? tSync : 0, active ? 0x14 : 0, 0, armCnt & 0xff, (armCnt >> 8) & 0xff, active ? 1 : 0];
+          } else {
+            status = 0xa2;
+          }
           break;
         }
         default:
@@ -192,13 +273,27 @@ export class DemoDevice {
           ...(a.slotRssi || [0, 0, 0, 0, 0]).slice(0, 5)
         ];
       };
-      if (!a) { status = 0xa3; payload = []; }
+      if (sub === 4) {
+        const p = this.receiverPhaseSync;
+        if (!p || data.length !== 1) {
+          status = 0xa3;
+          payload = [];
+        } else {
+          const errByte = p.lastErrUs < 0 ? (256 + p.lastErrUs) & 0xff : (p.lastErrUs & 0xff);
+          const phaseByte = p.lastPhaseUs === null || p.lastPhaseUs === undefined ? 0xff : (p.lastPhaseUs & 0xff);
+          payload = [0x50, 0x48, 1, p.usbHsLocked ? 1 : 0, p.targetPhaseUs & 0xff, errByte, phaseByte, p.phaseAckCount & 0xff];
+        }
+      } else if (!a) { status = 0xa3; payload = []; }
       else if (sub === 0) { payload = buildAf(); }
       else if (sub === 1) { payload = buildLq(); }
       else if (sub === 2) {
         a.flags = 0x19;
         a.lastPasses = 128;
         a.scanCount = (a.scanCount + 1) & 0xffff;
+        if (a.prePinChTable) {
+          a.chTable = [...a.prePinChTable];
+          delete a.prePinChTable;
+        }
         a.chIdx = 0;
         a.activeCh = a.chTable[0];
         a.slotRssi = [0, 0, 0, 0, 0];
@@ -214,6 +309,32 @@ export class DemoDevice {
         a.worstRssi = 0;
         a.slotRssi = [0, 0, 0, 0, 0];
         payload = buildLq();
+      } else if (sub === 5) {
+        const freq = data.length >= 2 ? data[1] : -1;
+        const mode = data.length >= 3 ? data[2] : 0;
+        if (data.length < 2 || data.length > 3 || freq < 4 || freq > 78 || (freq & 1) !== 0 || (mode !== 0 && mode !== 1)) {
+          status = 0xa3;
+          payload = [];
+        } else {
+          if (!a.prePinChTable) a.prePinChTable = [...a.chTable];
+          const old = [...a.chTable];
+          const next = [...old];
+          if (mode === 1) {
+            next.fill(freq);
+          } else {
+            next[0] = freq;
+            let out = 1;
+            for (let i = 0; i < 5 && out < 5; i++) {
+              if (old[i] !== freq) next[out++] = old[i];
+            }
+          }
+          a.chTable = next;
+          a.flags = (a.flags | 0x40) & 255;
+          a.chIdx = 0;
+          a.activeCh = freq;
+          a.slotRssi = [0, 0, 0, 0, 0];
+          payload = buildAf();
+        }
       } else { status = 0xa3; payload = []; }
     } else if (group === 0 && command === 0x85) {
       payload = [1];

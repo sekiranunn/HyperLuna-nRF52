@@ -7,6 +7,7 @@ import {
   computeGripAngle,
   computeTrueDpi,
   createPollingTracker,
+  getPollingWindow,
   pushPollingEvents,
   analyzePollingSamples,
   analyzeSwitchEvents,
@@ -39,6 +40,8 @@ test('decodeOpticalDiagnostics accurately parses PAW3950 Page 0 optical register
   });
   assert.equal(real.isPaw3950, true);
   assert.equal(real.lifted, false);
+  assert.equal(real.surfaceNormal, true);
+  assert.equal(real.glassSurface, false);
   assert.equal(real.squal, 144);
   assert.equal(real.featuresCount, 576);
   assert.equal(real.squalGrade, 'excellent');
@@ -49,24 +52,42 @@ test('decodeOpticalDiagnostics accurately parses PAW3950 Page 0 optical register
   assert.equal(real.awake, true);
   assert.equal(real.perfCode, 3);
 
+  const flatStickyBit4 = decodeOpticalDiagnostics({
+    productId: 0x53,
+    motion: 0xb4, // flat cloth pad with sticky bit 4 set, bit 3 (Lift_Stat) = 0, bit 2 = 1
+    squal: 134,
+    rawMean: 108,
+    rawMax: 127,
+    rawMin: 66,
+    shutterLow: 0x10,
+    shutterHigh: 0x02,
+    mode: 0x83
+  });
+  assert.equal(flatStickyBit4.lifted, false);
+  assert.equal(flatStickyBit4.surfaceNormal, true);
+  assert.equal(flatStickyBit4.glassSurface, false);
+
   const reflectiveGlass = decodeOpticalDiagnostics({
     productId: 0x53,
-    motion: 0x24,
-    squal: 60,
-    rawMean: 118,
+    motion: 0x30, // phone screen / glass: bit 3 (Lift_Stat) = 0, bit 2 = 0 (glass surface)
+    squal: 90,
+    rawMean: 82,
     rawMax: 127,
     rawMin: 108,
-    shutterLow: 0xc8, // 200 ticks (AGC shortened shutter for bright glass)
+    shutterLow: 0xb8, // 184 ticks (AGC shortened shutter for glass)
     shutterHigh: 0x00,
     mode: 0x83
   });
+  assert.equal(reflectiveGlass.lifted, false);
+  assert.equal(reflectiveGlass.surfaceNormal, false);
+  assert.equal(reflectiveGlass.glassSurface, true);
   assert.equal(reflectiveGlass.contrast, 19);
   assert.equal(reflectiveGlass.contrastGrade, 'low');
   assert.equal(reflectiveGlass.exposureState, 'bright');
 
   const liftedDark = decodeOpticalDiagnostics({
     productId: 0x53,
-    motion: 0x34, // bit 4 set = lifted
+    motion: 0x3c, // bit 3 (Lift_Stat) set = lifted, bit 2 = 1
     squal: 30,
     rawMean: 22,
     rawMax: 40,
@@ -76,10 +97,27 @@ test('decodeOpticalDiagnostics accurately parses PAW3950 Page 0 optical register
     mode: 0x00
   });
   assert.equal(liftedDark.lifted, true);
+  assert.equal(liftedDark.surfaceNormal, true);
+  assert.equal(liftedDark.glassSurface, false);
   assert.equal(liftedDark.squalGrade, 'poor');
   assert.equal(liftedDark.contrastGrade, 'normal');
   assert.equal(liftedDark.exposureState, 'dark');
   assert.equal(liftedDark.shutter, 1952);
+
+  const liftedGlass = decodeOpticalDiagnostics({
+    productId: 0x53,
+    motion: 0x38, // lifting off glass: bit 3 = 1, bit 2 = 0
+    squal: 23,
+    rawMean: 10,
+    rawMax: 30,
+    rawMin: 10,
+    shutterLow: 0x08,
+    shutterHigh: 0x07,
+    mode: 0x83
+  });
+  assert.equal(liftedGlass.lifted, true);
+  assert.equal(liftedGlass.surfaceNormal, false);
+  assert.equal(liftedGlass.glassSurface, true);
 });
 
 test('computeGripAngle reinforces bidirectional left/right swipes, computes linearity, and clamps to +/-30 deg', () => {
@@ -163,6 +201,81 @@ test('analyzePollingSamples computes Hz, median/P95/P99, MAD jitter, IPS, and 12
   assert.equal(mRes.ready, true);
   assert.equal(mRes.peakHz, 4000);
   assert.ok(mRes.avgHz < 3000);
+
+  // 8K coalesced 60 Hz vsync batches (133 events sharing one timestamp) and 0.1 ms coarsened
+  // micro-bursts (3-4 events in 0.1 ms, stepDt < 0.04 ms) must preserve full 8000 Hz without dropping packets!
+  const tr8k = createPollingTracker(16000);
+  const vsync8k = [];
+  for (let frame = 0; frame < 30; frame++) {
+    const ts = 100 + frame * 16.625;
+    for (let k = 0; k < 133; k++) vsync8k.push({timeStamp: ts, movementX: 2, movementY: 0});
+  }
+  pushPollingEvents(tr8k, vsync8k);
+  const res8k = analyzePollingSamples(tr8k.intervals, tr8k.counts, 1600, {peakWindowMs: 250});
+  assert.equal(res8k.ready, true);
+  assert.ok(res8k.avgHz >= 7950 && res8k.avgHz <= 8050, `expected ~8000 Hz from 133-event coalesced batches, got ${res8k.avgHz}`);
+  assert.ok(res8k.peakHz >= 7950 && res8k.peakHz <= 8050, `expected ~8000 Hz 250ms peak, got ${res8k.peakHz}`);
+
+  const trBurst = createPollingTracker(16000);
+  const coarsened8k = [];
+  let tMs = 100.0;
+  for (let ms = 0; ms < 400; ms++) {
+    // 8 packets per 1.0 ms delivered as [t, t, t, t+0.1, t+0.1, t+0.1, t+0.2, t+0.2] -> stepDt = 0.033 ms (< 0.04 ms!)
+    coarsened8k.push(
+      {timeStamp: tMs, movementX: 2, movementY: 0},
+      {timeStamp: tMs, movementX: 2, movementY: 0},
+      {timeStamp: tMs, movementX: 2, movementY: 0},
+      {timeStamp: tMs + 0.1, movementX: 2, movementY: 0},
+      {timeStamp: tMs + 0.1, movementX: 2, movementY: 0},
+      {timeStamp: tMs + 0.1, movementX: 2, movementY: 0},
+      {timeStamp: tMs + 0.2, movementX: 2, movementY: 0},
+      {timeStamp: tMs + 0.2, movementX: 2, movementY: 0}
+    );
+    tMs += 1.0;
+  }
+  pushPollingEvents(trBurst, coarsened8k);
+  const resCoarsened = analyzePollingSamples(trBurst.intervals, trBurst.counts, 1600, {peakWindowMs: 250});
+  assert.equal(resCoarsened.ready, true);
+  assert.ok(resCoarsened.avgHz >= 7950 && resCoarsened.avgHz <= 8050, `expected ~8000 Hz under 0.1ms coarsened micro-bursts, got ${resCoarsened.avgHz}`);
+  assert.ok(resCoarsened.peakHz >= 7950 && resCoarsened.peakHz <= 8050, `expected ~8000 Hz 250ms peak, got ${resCoarsened.peakHz}`);
+
+  // Fixed 3.0 s active time window + non-overlapping 1.0 s whole-window PEAK:
+  // Feed 2 s at 4000 Hz followed by 3 s at 1000 Hz -> active window retains only the latest 3.0 s (~3000 samples @ 1K),
+  // while wholeSecPeakHz honestly preserves the 4000 Hz full-second peak without >8K micro-spike exaggeration!
+  const trTime = createPollingTracker(32000, {windowMs: 3000, wholeBucketMs: 1000});
+  const evTime = [];
+  let tCur = 1000.0;
+  for (let i = 0; i < 8000; i++) {
+    evTime.push({timeStamp: tCur, movementX: 2, movementY: 0});
+    tCur += 0.25; // 2.0 s @ 4000 Hz
+  }
+  for (let i = 0; i < 3002; i++) {
+    evTime.push({timeStamp: tCur, movementX: 2, movementY: 0});
+    tCur += 1.0; // >3.0 s @ 1000 Hz so the 3.0 s active window contains exclusively 1K intervals
+  }
+  pushPollingEvents(trTime, evTime);
+  const win = getPollingWindow(trTime);
+  assert.ok(win.durationMs >= 2995 && win.durationMs <= 3005, `expected ~3000 ms fixed time window, got ${win.durationMs}`);
+  assert.ok(win.intervals.length >= 2995 && win.intervals.length <= 3005, `expected ~3000 samples in 3s @ 1K, got ${win.intervals.length}`);
+  assert.equal(win.wholeSecPeakHz, 4000);
+  const resWhole = analyzePollingSamples(win.intervals, win.counts, 1600, {peakWindowMs: 1000, wholeBucket: true});
+  assert.equal(resWhole.avgHz, 1000);
+  assert.equal(resWhole.peakHz, 1000);
+
+  // Two short 0.6 s strokes separated by a 50 ms idle gap must NOT be stitched into a fake 1 s whole-window peak
+  const trGap = createPollingTracker(32000, {windowMs: 3000, wholeBucketMs: 1000});
+  const evGap = [];
+  let tGap = 100.0;
+  for (let i = 0; i < 601; i++) { evGap.push({timeStamp: tGap, movementX: 2, movementY: 0}); tGap += 1.0; }
+  tGap += 50.0;
+  for (let i = 0; i < 601; i++) { evGap.push({timeStamp: tGap, movementX: 2, movementY: 0}); tGap += 1.0; }
+  pushPollingEvents(trGap, evGap);
+  assert.equal(getPollingWindow(trGap).wholeSecPeakHz, 0);
+
+  // Under 1.0 s total duration, wholeBucket=true returns peakHz=0 (waits for full 1-second window)
+  const shortWhole = analyzePollingSamples(Array.from({length: 500}, () => 1.0), [], 1600, {peakWindowMs: 1000, wholeBucket: true});
+  assert.equal(shortWhole.ready, true);
+  assert.equal(shortWhole.peakHz, 0);
 });
 
 test('analyzeSwitchEvents flags real <25 ms double-click chatter and <8 ms micro holds without penalizing fast clicking', () => {

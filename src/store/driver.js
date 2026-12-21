@@ -3,7 +3,8 @@ import {
   HidTransport, LunaClient, RequestTimeout, VID, PIDS, LEGACY, RATES, BUTTONS, TIMING_KEYS,
   DPI_MIN, DPI_MAX, DPI_STEP, DPI_MAX_STAGES, DEFAULT_DPI_COLORS,
   ANGLE_TUNE_MIN, ANGLE_TUNE_MAX,
-  LANDING_HOLD_DEFAULT, AIRBORNE_FLOOR_DEFAULT, LANDING_MASK_DEFAULT, parseDecimalInt,
+  LANDING_HOLD_DEFAULT, AIRBORNE_FLOOR_DEFAULT, LANDING_MASK_DEFAULT,
+  PHASE_TARGET_DEFAULT, parseDecimalInt,
   hex, equal, equalButtons, equalDpiStages, sleep,
   decodeProfile, encodeProfile, decodeTimings, encodeTimings,
   validateLegacy, validateDpiStages, validateSleepSeconds, validateAngleTune, registerAddress
@@ -22,6 +23,9 @@ const PATCH_NAMES = Object.freeze({
   reducedSmoothing: '落地平滑减弱',
   debounce: '自定义消抖',
   landingProtection: '抬鼠复位防误触',
+  phaseLock: 'USB 相位锁',
+  phaseTargetUs: '目标相位',
+  frameSync: '光学帧同步',
   pre: '按下前滤波',
   post: '按下后滤波',
   plock: '按下锁定',
@@ -32,6 +36,7 @@ const blankDraft = () => ({
   fps: null, reducedSmoothing: false, debounce: false, landingProtection: true,
   landingMask: LANDING_MASK_DEFAULT, landingHoldMs: LANDING_HOLD_DEFAULT,
   airborneFloorMs: AIRBORNE_FLOOR_DEFAULT, airborneLockout: false,
+  phaseLock: true, phaseTargetUs: PHASE_TARGET_DEFAULT, frameSync: false,
   pre: undefined, post: undefined, plock: undefined, relock: undefined, buttons: []
 });
 
@@ -157,6 +162,15 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
     receiverRescanBusy: false,
     receiverRescanQuality: null,
     receiverRescanNeedsForce: false,
+    receiverPinUnsupported: false,
+    receiverPhase: null,
+    receiverPhaseAt: 0,
+    receiverPhaseBusy: false,
+    mousePhase: null,
+    mousePhaseAt: 0,
+    mouseFrameSync: null,
+    mouseFrameSyncAt: 0,
+    phaseReadError: '',
     opticalDiag: null,
     opticalDiagAt: 0,
     opticalDiagBusy: false,
@@ -213,7 +227,8 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
 
   function patchText(key, value) {
     if (key === 'fps') return value ? fpsLabel(definitions.fps_presets[value - 1]) || String(value) : '原厂脚本';
-    if (['reducedSmoothing', 'debounce', 'landingProtection'].includes(key)) return value ? '开启' : '关闭';
+    if (['reducedSmoothing', 'debounce', 'landingProtection', 'phaseLock', 'frameSync'].includes(key)) return value ? '开启' : '关闭';
+    if (key === 'phaseTargetUs') return `${value} µs`;
     return `${value} ms`;
   }
 
@@ -291,9 +306,27 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       patch.airborneFloorMs = AIRBORNE_FLOOR_DEFAULT;
     }
 
+    const rev = state.features.implementationRevision || 0;
+    if (rev < 55) {
+      patch.phaseLock = true;
+      patch.phaseTargetUs = PHASE_TARGET_DEFAULT;
+      patch.frameSync = false;
+    } else {
+      patch.frameSync = rev >= 61 && Boolean(patch.frameSync);
+      patch.phaseLock = patch.frameSync ? false : Boolean(patch.phaseLock);
+      if (rev < 56 || !patch.phaseLock) {
+        patch.phaseTargetUs = PHASE_TARGET_DEFAULT;
+      } else {
+        if (patch.phaseTargetUs === undefined || patch.phaseTargetUs === null || String(patch.phaseTargetUs).trim() === '') {
+          throw Error('请填写完整参数');
+        }
+        patch.phaseTargetUs = parseDecimalInt(patch.phaseTargetUs);
+      }
+    }
+
     const raw = encodeProfile(state.base.raw, patch, definitions.fps_presets.length);
     const legacy = sanitizeLegacy(state.legacy);
-    validateLegacy(legacy, state.transportTarget);
+    validateLegacy(legacy, state.transportTarget, {basePolling: state.base?.legacy?.polling ?? null});
 
     let dpi = null;
     if (state.base.dpiStages?.length) {
@@ -361,6 +394,33 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
         name: '作用按键',
         before: landingMaskText(old.landingMask),
         after: landingMaskText(draft.patch.landingMask)
+      });
+    }
+    const syncModeLabel = cfg => (cfg.frameSync ? '光学帧同步' : cfg.phaseLock ? 'USB 相位锁' : '关闭');
+    if ((state.features.implementationRevision || 0) >= 61 || old.frameSync || draft.patch.frameSync) {
+      if (old.frameSync !== draft.patch.frameSync || old.phaseLock !== draft.patch.phaseLock) {
+        out.push({
+          name: '同步模式',
+          before: syncModeLabel(old),
+          after: syncModeLabel(draft.patch)
+        });
+      }
+    } else if (old.phaseLock !== draft.patch.phaseLock) {
+      out.push({
+        name: PATCH_NAMES.phaseLock,
+        before: patchText('phaseLock', old.phaseLock),
+        after: patchText('phaseLock', draft.patch.phaseLock)
+      });
+    }
+    if (old.frameSync && draft.patch.frameSync && base.raw[3] !== draft.raw[3]) {
+      const timing = byte => byte === 2 ? '78 µs (02)' : (30 + byte - 0x40) + ' µs';
+      out.push({name: PATCH_NAMES.frameSync, before: timing(base.raw[3]), after: timing(draft.raw[3])});
+    }
+    if (draft.patch.phaseLock && old.phaseTargetUs !== draft.patch.phaseTargetUs) {
+      out.push({
+        name: PATCH_NAMES.phaseTargetUs,
+        before: patchText('phaseTargetUs', old.phaseTargetUs),
+        after: patchText('phaseTargetUs', draft.patch.phaseTargetUs)
       });
     }
     for (const button of BUTTONS) {
@@ -449,7 +509,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
   }
 
   async function guard(work, connecting = false) {
-    if (state.busy || state.receiverRescanBusy || state.opticalDiagBusy) return;
+    if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.receiverPhaseBusy || state.opticalDiagBusy) return;
     state.busy = true;
     try {
       if (!connecting) requireAccess();
@@ -528,6 +588,15 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
     state.receiverAfhStale = false;
     state.receiverRescanQuality = null;
     state.receiverRescanNeedsForce = false;
+    state.receiverPinUnsupported = false;
+    state.receiverPhase = null;
+    state.receiverPhaseAt = 0;
+    state.receiverPhaseBusy = false;
+    state.mousePhase = null;
+    state.mousePhaseAt = 0;
+    state.mouseFrameSync = null;
+    state.mouseFrameSyncAt = 0;
+    state.phaseReadError = '';
     lastLqSample = null;
     state.receiverLqRateHz = null;
     state.receiverLqCrcRatePct = null;
@@ -538,6 +607,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       state.receiverLq = null;
       state.receiverLqAt = 0;
     }
+    await refreshPhaseTelemetry({hasInfo: Boolean(info)});
     state.deviceName = 'LUNAFURY LUNA33';
     admittedDevice = device;
     state.deviceVerified = true;
@@ -625,6 +695,15 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
     state.receiverRescanBusy = false;
     state.receiverRescanQuality = null;
     state.receiverRescanNeedsForce = false;
+    state.receiverPinUnsupported = false;
+    state.receiverPhase = null;
+    state.receiverPhaseAt = 0;
+    state.receiverPhaseBusy = false;
+    state.mousePhase = null;
+    state.mousePhaseAt = 0;
+    state.mouseFrameSync = null;
+    state.mouseFrameSyncAt = 0;
+    state.phaseReadError = '';
     lastLqSample = null;
     state.opticalDiag = null;
     state.opticalDiagAt = 0;
@@ -662,6 +741,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
         state.receiverRescanNeedsForce = false;
         applyLinkQuality(state.receiverAfh ? await client.receiverLinkQuality() : null);
       }
+      await refreshPhaseTelemetry();
       if (state.runtime?.save === 3 && state.runtime.attempts >= 3) {
         throw Error('保存失败，当前参数尚未写入存储；请重试保存');
       }
@@ -686,7 +766,14 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
         ...state.receiverAfh,
         activeCh: lq.activeCh,
         chIdx: lq.chIdx,
-        hopCount: lq.hopCount
+        hopCount: lq.hopCount,
+        linkActive: lq.linkActive,
+        flags: {
+          ...state.receiverAfh.flags,
+          raw: lq.flags?.raw ?? state.receiverAfh.flags?.raw ?? 0,
+          manualPin: Boolean(lq.flags?.manualPin),
+          linkActive: Boolean(lq.flags?.linkActive)
+        }
       };
     }
     if (lastLqSample && nowMono > lastLqSample.at) {
@@ -716,7 +803,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
   }
 
   async function readReceiverAfh({silent = false} = {}) {
-    if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.opticalDiagBusy) return;
+    if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.receiverPhaseBusy || state.opticalDiagBusy) return;
     if (silent && receiverPollPromise) return;
     if (!state.connected || state.transportTarget !== 2 || !client) return;
     const run = async () => {
@@ -742,6 +829,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
           state.receiverRescanQuality = null;
         }
         state.receiverRescanNeedsForce = false;
+        if (!silent) state.receiverPinUnsupported = false;
         applyLinkQuality(lq);
         if (!silent) {
           notify(afh ? '已读取 2.4G 频谱快照' : '当前接收器不支持 2.4G 频谱遥测');
@@ -770,7 +858,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
   }
 
   async function readReceiverLinkQuality({silent = true} = {}) {
-    if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.opticalDiagBusy) return;
+    if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.receiverPhaseBusy || state.opticalDiagBusy) return;
     if (silent && receiverPollPromise) return;
     if (!state.connected || state.transportTarget !== 2 || !client || !state.receiverAfh) return;
     const run = async () => {
@@ -779,12 +867,16 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
         if (!state.connected || state.transportTarget !== 2 || !client || !state.receiverAfh) return;
         requireAccess();
         let lq = await client.receiverLinkQuality();
-        // Refresh AF if scanCount changed OR cached 3s selection moved chTable[chIdx] without bumping scanCount!
+        // Refresh AF if scanCount changed, cached 3s selection moved chTable[chIdx], or manualPin toggled!
         const tableMismatch = Boolean(
           lq && state.receiverAfh && lq.linkActive && lq.chIdx < 5
           && state.receiverAfh.chTable?.[lq.chIdx] !== lq.activeCh
         );
-        if (lq && state.receiverAfh && (lq.scanCount !== state.receiverAfh.scanCount || tableMismatch)) {
+        const pinChanged = Boolean(
+          lq && state.receiverAfh
+          && Boolean(lq.flags?.manualPin) !== Boolean(state.receiverAfh.flags?.manualPin)
+        );
+        if (lq && state.receiverAfh && (lq.scanCount !== state.receiverAfh.scanCount || tableMismatch || pinChanged)) {
           const freshAfh = await client.receiverAfh();
           if (freshAfh) {
             if (freshAfh.scanCount !== lq.scanCount) {
@@ -823,7 +915,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
   }
 
   async function rescanReceiverAfh({force = false} = {}) {
-    if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.opticalDiagBusy) return;
+    if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.receiverPhaseBusy || state.opticalDiagBusy) return;
     if (!state.connected || state.transportTarget !== 2 || !client) return;
     state.receiverRescanBusy = true;
     try {
@@ -913,7 +1005,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
   }
 
   async function resetReceiverCounters() {
-    if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.opticalDiagBusy) return;
+    if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.receiverPhaseBusy || state.opticalDiagBusy) return;
     if (!state.connected || state.transportTarget !== 2 || !client) return;
     state.receiverAfhBusy = true;
     try {
@@ -933,8 +1025,172 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
     }
   }
 
+  async function pinReceiverChannel(mhz, {mode = 0} = {}) {
+    if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.receiverPhaseBusy || state.opticalDiagBusy) return false;
+    if (!state.connected || state.transportTarget !== 2 || !client) return false;
+    state.receiverAfhBusy = true;
+    try {
+      await waitSilentPoll();
+      if (!state.connected || state.transportTarget !== 2 || !client) return false;
+      requireAccess();
+      const afh = await client.pinReceiverChannel(mhz, mode);
+      state.receiverPinUnsupported = false;
+      state.receiverAfh = afh;
+      state.receiverAfhAt = afh ? Date.now() : 0;
+      state.receiverAfhStale = false;
+      state.receiverRescanQuality = null;
+      state.receiverRescanNeedsForce = false;
+      lastLqSample = null;
+      state.receiverLqRateHz = null;
+      state.receiverLqCrcRatePct = null;
+      if (afh) {
+        await sleep(180);
+        if (client && state.connected) {
+          const postLq = await client.receiverLinkQuality();
+          if (postLq && postLq.scanCount !== afh.scanCount) {
+            const alignedAfh = await client.receiverAfh();
+            if (alignedAfh) {
+              state.receiverAfh = alignedAfh;
+              state.receiverAfhAt = Date.now();
+            }
+          }
+          applyLinkQuality(postLq);
+        }
+      }
+      notify(
+        mode === 1
+          ? `已锁定单信道 ${mhz} MHz（已禁用跳频，仅建议测试使用）`
+          : `已切换主信道至 ${mhz} MHz（保留自动跳频备份）`
+      );
+      return true;
+    } catch (error) {
+      if (error?.status === 0xa3) state.receiverPinUnsupported = true;
+      fail(error);
+      return false;
+    } finally {
+      state.receiverAfhBusy = false;
+    }
+  }
+
+  function clearPhaseTelemetry() {
+    state.receiverPhase = null;
+    state.receiverPhaseAt = 0;
+    state.mousePhase = null;
+    state.mousePhaseAt = 0;
+    state.mouseFrameSync = null;
+    state.mouseFrameSyncAt = 0;
+  }
+
+  async function reconcileBase(nextBase, {refreshTelemetry = false, waitDelayMs = 0, hasInfo = true} = {}) {
+    setBase(nextBase);
+    if (
+      state.mousePhase &&
+      nextBase &&
+      state.mousePhase.activeSlot >= 1 &&
+      state.mousePhase.activeSlot <= 4 &&
+      nextBase.active !== state.mousePhase.activeSlot
+    ) {
+      state.mousePhase = null;
+      state.mousePhaseAt = 0;
+      state.mouseFrameSync = null;
+      state.mouseFrameSyncAt = 0;
+    }
+    if (refreshTelemetry) {
+      return refreshPhaseTelemetry({waitDelayMs, hasInfo});
+    }
+    return null;
+  }
+
+  async function refreshPhaseTelemetry({waitDelayMs = 0, hasInfo = true} = {}) {
+    if (!client) return {ph: null, mp: null, fs: null, phError: null, mpError: null, error: null};
+    if (waitDelayMs > 0) await sleep(waitDelayMs);
+    if (!client) return {ph: null, mp: null, fs: null, phError: null, mpError: null, error: null};
+    const rev = hasInfo ? (state.features?.implementationRevision || 0) : 0;
+    let ph = null;
+    let mp = null;
+    let fs = null;
+    let phError = null;
+    let mpError = null;
+    if (state.transportTarget === 2) {
+      try {
+        ph = await client.receiverPhaseSync({throwOnTimeout: true});
+        state.receiverPhase = ph;
+        state.receiverPhaseAt = ph ? Date.now() : 0;
+      } catch (e) {
+        state.receiverPhase = null;
+        state.receiverPhaseAt = 0;
+        phError = e;
+      }
+    } else {
+      state.receiverPhase = null;
+      state.receiverPhaseAt = 0;
+    }
+    if (rev >= 57) {
+      try {
+        mp = await client.mousePhaseTelemetry({throwOnTimeout: true});
+        state.mousePhase = mp;
+        state.mousePhaseAt = mp ? Date.now() : 0;
+        if (mp && state.base && mp.activeSlot >= 1 && mp.activeSlot <= 4 && state.base.active !== mp.activeSlot) {
+          state.base.active = mp.activeSlot;
+        }
+      } catch (e) {
+        state.mousePhase = null;
+        state.mousePhaseAt = 0;
+        mpError = e;
+      }
+    } else {
+      state.mousePhase = null;
+      state.mousePhaseAt = 0;
+    }
+    if (rev >= 61 && !mpError) {
+      try {
+        fs = await client.mouseFrameSyncTelemetry({throwOnTimeout: true});
+        state.mouseFrameSync = fs;
+        state.mouseFrameSyncAt = fs ? Date.now() : 0;
+      } catch (e) {
+        state.mouseFrameSync = null;
+        state.mouseFrameSyncAt = 0;
+        if (!mpError) mpError = e;
+      }
+    } else {
+      state.mouseFrameSync = null;
+      state.mouseFrameSyncAt = 0;
+    }
+    const err = phError || mpError || null;
+    state.phaseReadError = err ? (err.message || String(err)) : '';
+    return {ph, mp, fs, phError, mpError, error: err};
+  }
+
+  async function readReceiverPhase({silent = false} = {}) {
+    if (state.busy || state.receiverAfhBusy || state.receiverRescanBusy || state.receiverPhaseBusy || state.opticalDiagBusy) return null;
+    if (!state.connected || !client) return null;
+    const rev = state.features?.implementationRevision || 0;
+    if (state.transportTarget !== 2 && rev < 57) return null;
+    state.receiverPhaseBusy = true;
+    try {
+      await waitSilentPoll();
+      if (!state.connected || !client) return null;
+      requireAccess();
+      const {ph, mp, phError, mpError, error} = await refreshPhaseTelemetry();
+      if (!silent) {
+        if (error && !mp && !ph) fail(error);
+        else if (ph && mpError) notify('已刷新接收器状态，鼠标遥测读取失败');
+        else if (mp && phError) notify('已刷新鼠标状态，接收器遥测读取失败');
+        else if (mp || ph) notify('已刷新相位锁定状态');
+        else notify('当前设备不支持相位锁定遥测');
+      }
+      return mp || ph;
+    } catch (error) {
+      state.phaseReadError = error?.message || String(error);
+      if (!silent) fail(error);
+      return null;
+    } finally {
+      state.receiverPhaseBusy = false;
+    }
+  }
+
   async function readOpticalDiagnostics({silent = false} = {}) {
-    if (state.busy || state.opticalDiagBusy || state.receiverAfhBusy || state.receiverRescanBusy) return;
+    if (state.busy || state.opticalDiagBusy || state.receiverAfhBusy || state.receiverRescanBusy || state.receiverPhaseBusy) return;
     if (!state.connected || !client) return;
     state.opticalDiagBusy = true;
     try {
@@ -969,8 +1225,15 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       try {
         notify('正在保存到鼠标存储…');
         await client.retrySave({onStatus: status => setRuntime(status)});
-        setBase(await client.read(state.slot));
+        await reconcileBase(await client.read(state.slot), {
+          refreshTelemetry: true,
+          waitDelayMs: state.transportTarget === 2 ? 140 : 0
+        });
         notify('设置已保存，回读核对通过。');
+      } catch (error) {
+        clearPhaseTelemetry();
+        try { await reconcileBase(await client.read(state.slot)); } catch {}
+        throw error;
       } finally {
         state.saving = false;
       }
@@ -986,7 +1249,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
     }
     await guard(async () => {
       try {
-        setBase(await client.read(next));
+        await reconcileBase(await client.read(next));
         notify(`已切换到配置 ${next}。`);
       } catch (error) {
         state.slot = state.base.slot;
@@ -1123,10 +1386,14 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       const final = await writeSingleSlot(expected.slot, draft, fresh);
       notify('正在保存到鼠标存储…');
       await client.waitForSave({onStatus: status => setRuntime(status)});
-      setBase(final);
+      await reconcileBase(final, {
+        refreshTelemetry: true,
+        waitDelayMs: state.transportTarget === 2 && fresh.raw[3] !== draft.raw[3] ? 140 : 0
+      });
       notify('设置已保存，回读核对通过。');
     } catch (error) {
-      try { setBase(await client.read(expected.slot)); } catch {}
+      clearPhaseTelemetry();
+      try { await reconcileBase(await client.read(expected.slot)); } catch {}
       throw Error(`部分设置可能已生效：${error.message}，请以重新读取为准`);
     } finally {
       state.saving = false;
@@ -1151,6 +1418,10 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       landingHoldMs: decoded.landingHoldMs,
       airborneFloorMs: decoded.airborneFloorMs,
       airborneLockout: decoded.airborneLockout,
+      phaseLock: decoded.phaseLock,
+      phaseTargetUs: decoded.phaseTargetUs,
+      frameSync: decoded.frameSync,
+      ...(decoded.frameSync ? {frameSyncRaw: decoded.frameSyncRaw} : {}),
       buttons: base.buttons.map(b => ({
         pre: b.pre, post: b.post, plock: b.plock, relock: b.relock, enabled: Boolean(b.enabled)
       }))
@@ -1192,6 +1463,29 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       ? AIRBORNE_FLOOR_DEFAULT
       : (payload.airborneFloorMs === undefined ? AIRBORNE_FLOOR_DEFAULT : parseDecimalInt(payload.airborneFloorMs));
 
+    const rev = state.features.implementationRevision || 0;
+    patch.frameSync = Boolean(payload.frameSync);
+    if (payload.frameSyncRaw !== undefined) {
+      if (!patch.frameSync) throw Error('无效的 USB 相位锁设置');
+      patch.frameSyncRaw = payload.frameSyncRaw;
+    }
+    patch.phaseLock = payload.phaseLock === undefined ? !patch.frameSync : Boolean(payload.phaseLock);
+    if (patch.frameSync && patch.phaseLock) {
+      throw Error('USB 相位锁与光学帧同步互斥，无法同时开启');
+    }
+    patch.phaseTargetUs = !patch.phaseLock
+      ? PHASE_TARGET_DEFAULT
+      : (payload.phaseTargetUs === undefined ? PHASE_TARGET_DEFAULT : parseDecimalInt(payload.phaseTargetUs));
+    if (rev < 55 && !patch.phaseLock) {
+      throw Error('当前鼠标固件不支持 USB 相位锁设置');
+    }
+    if (rev < 56 && patch.phaseLock && patch.phaseTargetUs !== PHASE_TARGET_DEFAULT) {
+      throw Error('当前鼠标固件不支持自定义目标相位，请升级至 Rev 56 及以上');
+    }
+    if (rev < 61 && patch.frameSync) {
+      throw Error('当前鼠标固件不支持光学帧同步，请升级至 Rev 61 及以上');
+    }
+
     const srcButtons = Array.isArray(payload.buttons) ? payload.buttons : null;
     if (!srcButtons || srcButtons.length !== HYPERLUNA_VARIANT.buttonCount) {
       throw Error('配置文件缺少完整的逐键消抖参数');
@@ -1212,7 +1506,7 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       throw Error('配置文件缺少基础性能参数');
     }
     const legacy = sanitizeLegacy(payload.legacy);
-    validateLegacy(legacy, state.transportTarget);
+    validateLegacy(legacy, state.transportTarget, {basePolling: base.legacy?.polling ?? null});
 
     let dpi = null;
     if (base.dpiStages.length) {
@@ -1266,7 +1560,10 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
         buttonCount: HYPERLUNA_VARIANT.buttonCount,
         independentDebounce: true,
         customLandingGuard: true,
-        reducedSmoothing: true
+        reducedSmoothing: true,
+        phaseLock: (state.features.implementationRevision || 0) >= 55,
+        customPhaseTarget: (state.features.implementationRevision || 0) >= 56,
+        frameSync: (state.features.implementationRevision || 0) >= 61
       },
       activeSlot,
       slots
@@ -1335,19 +1632,26 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
           }
           notify('正在保存到鼠标存储…');
           await client.waitForSave({onStatus: status => setRuntime(status)});
-          setBase(await client.read(state.slot));
+          const phaseChanged = changedPlans.some(item => item.freshTarget.raw[3] !== item.draft.raw[3]);
+          await reconcileBase(await client.read(state.slot), {
+            refreshTelemetry: true,
+            waitDelayMs: state.transportTarget === 2 && phaseChanged ? 140 : 0
+          });
           notify(
             changedPlans.length === 1
               ? `已将配置 ${sourceSlot} 复制到配置 ${changedPlans[0].slot}。`
               : `已将配置 ${sourceSlot} 复制到 ${changedPlans.length} 个槽位。`
           );
         } catch (error) {
-          try { setBase(await client.read(state.slot)); } catch {}
+          clearPhaseTelemetry();
+          try { await reconcileBase(await client.read(state.slot)); } catch {}
           throw Error(`部分设置可能已生效：${error.message}，请以重新读取为准`);
         } finally {
           state.saving = false;
         }
       };
+      state.hasError = false;
+      state.message = '';
       state.reviewVisible = true;
     });
   }
@@ -1404,15 +1708,22 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
             }
             notify('正在保存到鼠标存储…');
             await client.waitForSave({onStatus: status => setRuntime(status)});
-            setBase(await client.read(state.slot));
+            const phaseChanged = changedPlans.some(item => item.fresh.raw[3] !== item.draft.raw[3]);
+            await reconcileBase(await client.read(state.slot), {
+              refreshTelemetry: true,
+              waitDelayMs: state.transportTarget === 2 && phaseChanged ? 140 : 0
+            });
             notify(`已导入并保存 ${changedPlans.length} 组配置。`);
           } catch (error) {
-            try { setBase(await client.read(state.slot)); } catch {}
+            clearPhaseTelemetry();
+            try { await reconcileBase(await client.read(state.slot)); } catch {}
             throw Error(`部分设置可能已生效：${error.message}，请以重新读取为准`);
           } finally {
             state.saving = false;
           }
         };
+        state.hasError = false;
+        state.message = '';
         state.reviewVisible = true;
       });
     } catch (error) {
@@ -1610,6 +1921,8 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
     readReceiverLinkQuality,
     rescanReceiverAfh,
     resetReceiverCounters,
+    pinReceiverChannel,
+    readReceiverPhase,
     readOpticalDiagnostics,
     saveOpticalBaseline,
     clearOpticalBaseline,

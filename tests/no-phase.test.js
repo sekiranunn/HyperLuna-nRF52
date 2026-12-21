@@ -11,7 +11,7 @@ const definitions = JSON.parse(readFileSync(new URL('../advanced/protocol-defini
 test('Rev 54+ exposes unified LUNA33_HYPERLUNA and rejects pre-Rev54 or retired variants', () => {
   assert.equal(MIN_REVISION, 54);
   assert.equal(HYPERLUNA_VARIANT.id, 2);
-  for (const revision of [54, 55, 60]) {
+  for (const revision of [54, 55, 60, 61]) {
     const r = Uint8Array.from([161, 0, 0, 17, 1, 126, 76, 70, 1, 0, 76, 70, 51, 51, 1, 34, 32, 2, 41, 2, 5, revision, 7]);
     const f = decodeFeatures(r);
     assert.equal(f.name, 'LUNA33_HYPERLUNA');
@@ -26,6 +26,7 @@ test('Rev 54+ exposes unified LUNA33_HYPERLUNA and rejects pre-Rev54 or retired 
   }
   assert.equal(formatFirmwareVersion(54), 'v1.0.0');
   assert.equal(formatFirmwareVersion(55), 'R55');
+  assert.equal(formatFirmwareVersion(61), 'v2.0.0');
   assert.equal(formatFirmwareVersion(0), '');
   // Retired variants (including ABLOD id=6), old 19/21B replies, and legacy schema=1 are rejected
   for (const [id, mask, schema, keys] of [[1, 43, 2, 5], [3, 213, 2, 5], [4, 133, 2, 5], [5, 5, 2, 5], [6, 1, 0, 0], [2, 41, 1, 6]]) {

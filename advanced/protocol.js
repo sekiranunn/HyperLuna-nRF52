@@ -24,14 +24,15 @@ export function normalize(raw) {
   return bytes.slice(0, 6 + bytes[3]);
 }
 const echoLength = {1: 1, 2: 17, 6: 3, 7: 2, 8: 2, 9: 10, 12: 1};
-const replyMinimum = {0: 17, 1: 27, 2: 27, 6: 13, 7: 13, 8: 20, 9: 20, 10: 18, 11: 18, 12: 11};
+const replyMinimum = {0: 17, 1: 27, 2: 27, 6: 13, 7: 13, 8: 20, 9: 20, 10: 18, 11: 18, 12: 11, 18: 18};
 export function matches(reply, command, payload, group = 1) {
   if (reply.length < 6 || reply[4] !== group || reply[5] !== command || ![0xa1, 0xa2, 0xa3].includes(reply[0])) return false;
   if (command !== 0x7e) {
     if (reply[2] === 1 && group === 0 && command === 0x85 && reply[0] === 0xa1) {
       const sub = payload.length ? payload[0] : 0;
-      if (sub === 0 || sub === 2) return reply.length >= 62 && reply[6] === 0x41 && reply[7] === 0x46;
+      if (sub === 0 || sub === 2 || sub === 5) return reply.length >= 62 && reply[6] === 0x41 && reply[7] === 0x46;
       if (sub === 1 || sub === 3) return reply.length >= 36 && reply[6] === 0x4c && reply[7] === 0x51;
+      if (sub === 4) return reply.length === 14 && reply[6] === 0x50 && reply[7] === 0x48 && reply[8] === 1;
     }
     if (!(group === 0 && [0x81, 0x83, 0x85].includes(command)) && payload.length && reply[6] !== payload[0]) return false;
     return true;
@@ -41,15 +42,18 @@ export function matches(reply, command, payload, group = 1) {
   if (!equal(reply.slice(6, 10), payload.slice(0, 4))) return false;
   const op = payload[3], count = echoLength[op] || 0;
   if (count && !equal(reply.slice(10, 10 + count), payload.slice(4, 4 + count))) return false;
-  if (reply[0] === 0xa1 && (!replyMinimum[op] || reply.length < replyMinimum[op])) return false;
+  if (reply[0] === 0xa1) {
+    if (!replyMinimum[op] || reply.length < replyMinimum[op]) return false;
+    if (op === 18 && reply.length !== 18) return false;
+  }
   return true;
 }
 export class RequestTimeout extends Error {
   constructor() { super('设备响应超时。请保持鼠标唤醒，并关闭其他驱动页面后重新读取。'); this.name = 'RequestTimeout'; }
 }
 function readonly(command, data, group) {
-  if (group === 1 && command === 0x7e) return [0, 1, 7, 8, 10].includes(data[3]);
-  if (group === 0 && command === 0x85) return data.length === 0 || data[0] === 0 || data[0] === 1;
+  if (group === 1 && command === 0x7e) return [0, 1, 7, 8, 10, 18].includes(data[3]);
+  if (group === 0 && command === 0x85) return data.length === 0 || data[0] === 0 || data[0] === 1 || (data[0] === 4 && data.length === 1);
   return LEGACY_READS.has(`${group}:${command}`) || (group === 0 && command === 0x81);
 }
 const LEGACY_READS = new Set([
@@ -144,6 +148,20 @@ export function encodeTimings(value) {
 export const LANDING_HOLD_DEFAULT = 28, LANDING_HOLD_MIN = 0, LANDING_HOLD_MAX = 100;
 export const AIRBORNE_FLOOR_DEFAULT = 8, AIRBORNE_FLOOR_MIN = 0, AIRBORNE_FLOOR_MAX = 100, AIRBORNE_LOCKOUT_CODE = 255;
 export const LANDING_MASK_DEFAULT = 0x03;
+export const PHASE_TARGET_DEFAULT = 95, PHASE_TARGET_MIN = 0, PHASE_TARGET_MAX = 124;
+export const FRAME_SYNC_DEFAULT_US = 78, FRAME_SYNC_MIN_US = 30, FRAME_SYNC_MAX_US = 93;
+
+export function isValidRawFrameSync(byte) {
+  return byte === 2 || (byte >= 0x40 && byte <= 0x7f);
+}
+export function isValidRawPhaseLock(byte) {
+  return byte === 0 || byte === 1 || isValidRawFrameSync(byte) || (byte >= 0x80 && byte <= 0xfc);
+}
+export function wrapPhaseErrorUs(phaseUs, targetUs) {
+  let err = ((phaseUs - targetUs) % 125 + 125) % 125;
+  if (err > 62) err -= 125;
+  return err;
+}
 
 export function parseDecimalInt(raw) {
   if (typeof raw === 'number') return Number.isInteger(raw) ? raw : NaN;
@@ -159,7 +177,7 @@ export const buttonMask = raw => (raw[5] & 128) ? (raw[5] & 31) : (raw[4] ? 31 :
 
 function isValidRawLandingGuard(raw) {
   const flags = raw[14], hold = raw[15], air = raw[2];
-  if (raw[1] > 1 || raw[3] !== 0) return false;
+  if (raw[1] > 1 || !isValidRawPhaseLock(raw[3])) return false;
   if (!(flags & 0x02) && (flags & 0x7c)) return false;
   if (!(flags & 0x80)) return hold === 0 && air === 0;
   return hold <= LANDING_HOLD_MAX && (air <= AIRBORNE_FLOOR_MAX || air === AIRBORNE_LOCKOUT_CODE);
@@ -168,7 +186,7 @@ export function validateRawLandingGuard(raw) {
   if (raw.length !== 16) throw Error('配置长度必须为 16 字节');
   const flags = raw[14], hold = raw[15], air = raw[2];
   if (raw[1] > 1) throw Error('无效的落地平滑减弱设置');
-  if (raw[3] !== 0) throw Error('无效的抬鼠复位防误触设置');
+  if (!isValidRawPhaseLock(raw[3])) throw Error('无效的 USB 相位锁设置');
   if (!(flags & 0x02) && (flags & 0x7c)) throw Error('无效的抬鼠复位防误触设置');
   if (!(flags & 0x80)) {
     if (hold !== 0 || air !== 0) throw Error('无效的抬鼠复位防误触设置');
@@ -177,7 +195,7 @@ export function validateRawLandingGuard(raw) {
     if (air > AIRBORNE_FLOOR_MAX && air !== AIRBORNE_LOCKOUT_CODE) throw Error('空中滤波下限须为 0–100 ms 的整数');
   }
 }
-export function validateRawProfile(raw, fpsCount = 34) {
+export function validateRawProfile(raw, fpsCount = 34, revision = null) {
   if (!raw || raw.length !== 16 || !Array.from(raw).every(b => Number.isInteger(b) && b >= 0 && b <= 255)) {
     throw Error('配置长度必须为 16 字节');
   }
@@ -189,6 +207,11 @@ export function validateRawProfile(raw, fpsCount = 34) {
     if (view.getUint16(6 + i * 2, true) > 1000) throw Error('消抖范围为 0–100 ms，步进 0.1 ms');
   }
   validateRawLandingGuard(raw);
+  if (revision !== null) {
+    if (revision < 55 && raw[3] !== 0) throw Error('当前鼠标固件不支持 USB 相位锁设置');
+    if (revision < 56 && raw[3] >= 0x80) throw Error('当前鼠标固件不支持自定义目标相位，请升级至 Rev 56 及以上');
+    if (revision < 61 && isValidRawFrameSync(raw[3])) throw Error('当前鼠标固件不支持光学帧同步，请升级至 Rev 61 及以上');
+  }
 }
 export function decodeProfile(raw) {
   if (raw.length !== 16) throw Error('配置长度必须为 16 字节');
@@ -197,6 +220,9 @@ export function decodeProfile(raw) {
   const customMask = Boolean(flags & 0x02);
   const customTiming = Boolean(flags & 0x80);
   const airborneLockout = customTiming && raw[2] === AIRBORNE_LOCKOUT_CODE;
+  const frameSync = isValidRawFrameSync(raw[3]);
+  const phaseLock = !frameSync && raw[3] !== 1;
+  const phaseTargetUs = raw[3] >= 0x80 && raw[3] <= 0xfc ? (raw[3] & 0x7f) : PHASE_TARGET_DEFAULT;
   return {
     fps: raw[0], reducedSmoothing: raw[1] === 1, debounce: raw[4] !== 0,
     pre: view.getUint16(6, true) / 10, post: view.getUint16(8, true) / 10,
@@ -205,7 +231,11 @@ export function decodeProfile(raw) {
     landingMask: customMask ? ((flags >> 2) & 0x1f) : LANDING_MASK_DEFAULT,
     landingHoldMs: customTiming ? raw[15] : LANDING_HOLD_DEFAULT,
     airborneFloorMs: customTiming ? (airborneLockout ? AIRBORNE_FLOOR_DEFAULT : raw[2]) : AIRBORNE_FLOOR_DEFAULT,
-    airborneLockout
+    airborneLockout,
+    phaseLock,
+    phaseTargetUs,
+    frameSync,
+    ...(frameSync ? {frameSyncRaw: raw[3]} : {})
   };
 }
 export function encodeProfile(original, value, fpsCount = 34) {
@@ -236,11 +266,42 @@ export function encodeProfile(original, value, fpsCount = 34) {
   if (!lockout && (!Number.isInteger(floor) || floor < AIRBORNE_FLOOR_MIN || floor > AIRBORNE_FLOOR_MAX)) {
     throw Error('空中滤波下限须为 0–100 ms 的整数');
   }
+  if (value.phaseLock !== undefined && typeof value.phaseLock !== 'boolean') {
+    throw Error('无效的 USB 相位锁设置');
+  }
+  if (value.frameSync !== undefined && typeof value.frameSync !== 'boolean') {
+    throw Error('无效的光学帧同步设置');
+  }
+  const frameSync = Boolean(value.frameSync);
+  const phaseLock = value.phaseLock === undefined ? !frameSync : value.phaseLock;
+  if (frameSync && phaseLock) {
+    throw Error('USB 相位锁与光学帧同步互斥，无法同时开启');
+  }
+  const phaseTargetUs = value.phaseTargetUs === undefined ? PHASE_TARGET_DEFAULT : value.phaseTargetUs;
+  if (phaseLock && (!Number.isInteger(phaseTargetUs) || phaseTargetUs < PHASE_TARGET_MIN || phaseTargetUs > PHASE_TARGET_MAX)) {
+    throw Error('目标相位须为 0–124 µs 的整数');
+  }
 
   const raw = Uint8Array.from(original), view = new DataView(raw.buffer);
   raw[0] = value.fps;
   raw[1] = Number(Boolean(value.reducedSmoothing));
-  raw[3] = 0;
+
+  const origPhaseValid = isValidRawPhaseLock(original[3]);
+  const prevPhase = origPhaseValid ? decodeProfile(original) : null;
+  if (frameSync) {
+    if (value.frameSyncRaw !== undefined &&
+        (!Number.isInteger(value.frameSyncRaw) || !isValidRawFrameSync(value.frameSyncRaw))) {
+      throw Error('无效的 USB 相位锁设置');
+    }
+    raw[3] = value.frameSyncRaw ?? (isValidRawFrameSync(original[3]) ? original[3] : 2);
+  } else if (!phaseLock) {
+    raw[3] = 1;
+  } else if (origPhaseValid && prevPhase.phaseLock === true && phaseTargetUs === prevPhase.phaseTargetUs) {
+    raw[3] = original[3];
+  } else {
+    raw[3] = phaseTargetUs === PHASE_TARGET_DEFAULT ? 0 : (0x80 | phaseTargetUs);
+  }
+
   const btnMask = value.buttons.reduce((bits, button, key) => bits | (Number(button.enabled) << key), 0);
   raw[4] = Number(btnMask !== 0);
   raw[5] = 128 | btnMask;
@@ -278,12 +339,14 @@ export function encodeProfile(original, value, fpsCount = 34) {
   return raw;
 }
 
-export function validateLegacy(values, target = 2) {
+export function validateLegacy(values, target = 2, {basePolling = null} = {}) {
   for (const [key, spec] of Object.entries(LEGACY)) {
     const v = values[key];
     if (!Number.isInteger(v) || v < 0 || v > 255 || (spec.codes && !spec.codes.includes(v))) throw Error(`${spec.label}的值无效`);
   }
-  if (target === 0 && RATES[values.polling] > 1000) throw Error('有线回报率最高为 1000 Hz，请连接无线接收器后设置');
+  if (target === 0 && RATES[values.polling] > 1000 && (basePolling === null || values.polling !== basePolling)) {
+    throw Error('有线回报率最高为 1000 Hz，请连接无线接收器后设置');
+  }
 }
 export const DPI_MIN = 50, DPI_MAX = 30000, DPI_STEP = 50, DPI_MAX_STAGES = 6;
 export const DEFAULT_DPI_COLORS = Object.freeze(['#c83b2b', '#1342d6', '#0e8a5c', '#6d3fc0', '#c4760a', '#3d5a73']);
@@ -342,7 +405,8 @@ export function decodeReceiverAfh(reply) {
       lastWasQuick: Boolean(rawFlags & 4),
       manualScan: Boolean(rawFlags & 8),
       v4Capable: Boolean(rawFlags & 16),
-      linkActive: Boolean(rawFlags & 32)
+      linkActive: Boolean(rawFlags & 32),
+      manualPin: Boolean(rawFlags & 64)
     },
     linkActive: Boolean(rawFlags & 32),
     chTable, searchCh, activeCh, chIdx, lastPasses, scanCount, hopCount, spectrum
@@ -376,7 +440,8 @@ export function decodeReceiverLinkQuality(reply) {
       lastWasQuick: Boolean(wireFlags & 4),
       manualScan: Boolean(wireFlags & 8),
       v4Capable: Boolean(wireFlags & 16),
-      linkActive: Boolean(wireFlags & 32)
+      linkActive: Boolean(wireFlags & 32),
+      manualPin: Boolean(wireFlags & 64)
     },
     linkActive: Boolean(wireFlags & 32),
     activeCh,
@@ -392,6 +457,84 @@ export function decodeReceiverLinkQuality(reply) {
     bestDbm: bestRaw ? -bestRaw : null,
     worstDbm: worstRaw ? -worstRaw : null,
     slotDbm
+  };
+}
+export function decodeReceiverPhaseSync(reply) {
+  const bytes = reply instanceof Uint8Array ? reply : Uint8Array.from(reply);
+  if (
+    bytes.length !== 14 || bytes[6] !== 0x50 || bytes[7] !== 0x48 || bytes[8] !== 1 ||
+    bytes[9] > 1 || bytes[10] > PHASE_TARGET_MAX ||
+    (bytes[12] > PHASE_TARGET_MAX && bytes[12] !== 0xff)
+  ) {
+    throw Error('无效的接收器相位同步响应');
+  }
+  const lastErrUs = bytes[11] > 127 ? bytes[11] - 256 : bytes[11];
+  if (lastErrUs < -62 || lastErrUs > 62) {
+    throw Error('无效的接收器相位同步响应');
+  }
+  return {
+    version: bytes[8],
+    usbHsLocked: bytes[9] === 1,
+    targetPhaseUs: bytes[10],
+    lastErrUs,
+    lastPhaseUs: bytes[12] <= PHASE_TARGET_MAX ? bytes[12] : null,
+    phaseAckCount: bytes[13]
+  };
+}
+export function decodeMousePhaseTelemetry(reply) {
+  const bytes = reply instanceof Uint8Array ? reply : Uint8Array.from(reply);
+  if (
+    bytes.length !== 18 ||
+    bytes[6] !== 0x4c || bytes[7] !== 0x46 || bytes[8] !== 1 || bytes[9] !== 0x12 ||
+    bytes[10] !== 1 || bytes[12] > 240 || bytes[14] > 1 ||
+    bytes[16] < 1 || bytes[16] > 4 || !isValidRawPhaseLock(bytes[15])
+  ) {
+    throw Error('无效的鼠标相位锁状态响应');
+  }
+  const slewRemUs = bytes[11] > 127 ? bytes[11] - 256 : bytes[11];
+  const lockTtlTicks = bytes[12];
+  const lastErrUs = bytes[13] > 127 ? bytes[13] - 256 : bytes[13];
+  if (slewRemUs < -31 || slewRemUs > 31 || lastErrUs < -62 || lastErrUs > 62) {
+    throw Error('无效的鼠标相位锁状态响应');
+  }
+  const phaseLocked = bytes[14] === 1 && lockTtlTicks > 0;
+  const activeRaw3 = bytes[15];
+  const activeFrameSync = isValidRawFrameSync(activeRaw3);
+  const activeEnabled = activeRaw3 !== 1;
+  const activeTargetUs = activeRaw3 >= 0x80 && activeRaw3 <= 0xfc ? (activeRaw3 & 0x7f) : PHASE_TARGET_DEFAULT;
+  return {
+    version: bytes[10],
+    slewRemUs,
+    lockTtlTicks,
+    lastErrUs,
+    phaseLocked,
+    activeRaw3,
+    activeFrameSync,
+    activeEnabled,
+    activeTargetUs,
+    activeSlot: bytes[16],
+    acceptedSeq: bytes[17]
+  };
+}
+export function decodeMouseFrameSyncTelemetry(reply) {
+  const bytes = reply instanceof Uint8Array ? reply : Uint8Array.from(reply);
+  if (
+    bytes.length !== 18 ||
+    bytes[6] !== 0x4c || bytes[7] !== 0x46 || bytes[8] !== 1 || bytes[9] !== 0x12 ||
+    bytes[10] !== 1 || bytes[11] > 1 ||
+    (bytes[12] !== 0 && (bytes[12] < FRAME_SYNC_MIN_US || bytes[12] > FRAME_SYNC_MAX_US))
+  ) {
+    throw Error('无效的鼠标光学帧同步状态响应');
+  }
+  const armCount = bytes[15] | (bytes[16] << 8);
+  return {
+    version: bytes[10],
+    active: bytes[11] === 1,
+    tSyncUs: bytes[12] || FRAME_SYNC_DEFAULT_US,
+    savedReg42: bytes[13],
+    skipCount: bytes[14],
+    armCount,
+    enterCount: bytes[17]
   };
 }
 
@@ -470,6 +613,34 @@ export class LunaClient {
       throw error;
     }
   }
+  async receiverPhaseSync({throwOnTimeout = false} = {}) {
+    if (this.transport.target !== 2) return null;
+    try {
+      return decodeReceiverPhaseSync(await this.transport.exchange(0x85, [4], 0, 1));
+    } catch (error) {
+      if ([0xa2, 0xa3].includes(error.status)) return null;
+      if (!throwOnTimeout && error instanceof RequestTimeout) return null;
+      throw error;
+    }
+  }
+  async mousePhaseTelemetry({throwOnTimeout = false} = {}) {
+    try {
+      return decodeMousePhaseTelemetry(await this.extension(0x12, 0));
+    } catch (error) {
+      if ([0xa2, 0xa3].includes(error.status)) return null;
+      if (!throwOnTimeout && error instanceof RequestTimeout) return null;
+      throw error;
+    }
+  }
+  async mouseFrameSyncTelemetry({throwOnTimeout = false} = {}) {
+    try {
+      return decodeMouseFrameSyncTelemetry(await this.extension(0x12, 1));
+    } catch (error) {
+      if ([0xa2, 0xa3].includes(error.status)) return null;
+      if (!throwOnTimeout && error instanceof RequestTimeout) return null;
+      throw error;
+    }
+  }
   async rescanReceiverAfh() {
     if (this.transport.target !== 2) throw Error('当前为有线 USB，请连接 2.4G 接收器。');
     try {
@@ -486,6 +657,25 @@ export class LunaClient {
       return decodeReceiverLinkQuality(await this.transport.exchange(0x85, [3], 0, 1));
     } catch (error) {
       if (error.status === 0xa3) throw Error('当前接收器不支持 2.4G 频谱遥测');
+      throw error;
+    }
+  }
+  async pinReceiverChannel(mhz, mode = 0) {
+    if (this.transport.target !== 2) throw Error('当前为有线 USB，请连接 2.4G 接收器。');
+    if (!Number.isInteger(mhz) || mhz < 2404 || mhz > 2478 || (mhz & 1) !== 0) {
+      throw Error('目标信道须为 2404–2478 MHz 内的偶数频点');
+    }
+    if (mode !== 0 && mode !== 1) {
+      throw Error('信道切换模式须为 0（主频）或 1（单频锁定）');
+    }
+    try {
+      return decodeReceiverAfh(await this.transport.exchange(0x85, [5, mhz - 2400, mode], 0, 1));
+    } catch (error) {
+      if (error.status === 0xa3) {
+        const err = Error('当前接收器不支持手动指定信道（请升级至最新 HyperLuna 接收器固件，或等待配对结束）');
+        err.status = 0xa3;
+        throw err;
+      }
       throw error;
     }
   }
@@ -640,7 +830,7 @@ export class LunaClient {
   async putProfile(slot, raw) {
     this.slot(slot);
     // Validate the actual raw bytes before sending so malformed fields never reach the transport.
-    validateRawProfile(raw, this.definitions.fps_presets.length);
+    validateRawProfile(raw, this.definitions.fps_presets.length, this.features?.implementationRevision ?? null);
     let timeout = false;
     try { await this.extension(2, slot, ...raw); } catch (e) { if (!(e instanceof RequestTimeout)) throw e; timeout = true; }
     await sleep(350);

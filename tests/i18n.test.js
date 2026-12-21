@@ -48,6 +48,30 @@ test('dynamic errors translate nested setting names and preserve diagnostic code
   assert.equal(translate('独立 X/Y', 'JPN'), 'X/Y 独立');
   assert.equal(translate('原厂', 'EN'), 'Stock');
   assert.equal(translate('原厂', 'JPN'), '標準');
+  assert.equal(
+    translate('已切换主信道至 2478 MHz（保留自动跳频备份）', 'EN'),
+    'Switched primary channel to 2478 MHz (auto-hop backups kept).'
+  );
+  assert.equal(
+    translate('已锁定单信道 2456 MHz（已禁用跳频，仅建议测试使用）', 'JPN'),
+    '2456 MHz に単一固定しました（ホップ無効・テスト用途推奨）。'
+  );
+  assert.equal(
+    translate('手动主频 · {mhz} MHz（保留跳频备份，断联后恢复自动）', 'EN', {mhz: 2464}),
+    'Manual primary · 2464 MHz (backups kept; returns to auto after disconnect)'
+  );
+  assert.equal(
+    translate('HS 锁定 · {phase} µs · 误差 {err} µs', 'EN', {phase: 80, err: '+1'}),
+    'HS locked · 80 µs · err +1 µs'
+  );
+  assert.equal(
+    translate('HS 锁定 · 95 µs · 误差 -1 µs', 'JPN'),
+    'HS ロック・95 µs・誤差 -1 µs'
+  );
+  assert.equal(
+    translate('目标 {us} µs', 'EN', {us: 80}),
+    'Target 80 µs'
+  );
   for (const value of ['LUNA33_HYPERLUNA', '14k（13.8k fps）', '0x6000', 'motion_irq_count']) {
     assert.equal(translate(value, 'JPN'), value);
   }

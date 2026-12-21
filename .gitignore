@@ -3,3 +3,4 @@ __pycache__/
 .pages-dist/
 .vite-dist/
 flasher/hyperluna_backups/
+flasher/*.WebView2/

@@ -147,7 +147,7 @@ test('old firmware URLs cannot restore a session or cause firmware, storage, or 
   }
 });
 
-test('Pages artifact keeps standalone Vue 3 SPA and verified Rev 54 firmware while excluding dead assets and legacy code', {skip: !existsSync(new URL('.pages-dist/', root))}, () => {
+test('Pages artifact keeps standalone Vue 3 SPA and verified v2.0.0 firmware while excluding dead assets and legacy code', {skip: !existsSync(new URL('.pages-dist/', root))}, () => {
   const dist = new URL('.pages-dist/', root), files = readdirSync(dist, {recursive: true}).map(String);
   const deployment = JSON.parse(readFileSync(new URL('deployment.json', dist)));
   assert.equal(deployment.mode, 'pages'); assert.equal(deployment.firmwareUpdates, 'archived');
@@ -165,7 +165,7 @@ test('Pages artifact keeps standalone Vue 3 SPA and verified Rev 54 firmware whi
 
   const catalogue = JSON.parse(readFileSync(new URL('firmware/catalogue.json', dist)));
   const ids = ['LUNA33_HYPERLUNA', 'stock'];
-  const rxIds = ['LUNA33_820_ABS_STREAM'];
+  const rxIds = ['LUNA33_820_ABS_STREAM', 'LUNA33_AT405_HYPERLUNA', 'LUNA33_AT405_STOCK'];
   const allBins = [...ids, ...rxIds];
   assert.deepEqual(catalogue.images.map(image => image.id), ids);
   assert.deepEqual((catalogue.receiver_images || []).map(image => image.id), rxIds);
@@ -173,22 +173,26 @@ test('Pages artifact keeps standalone Vue 3 SPA and verified Rev 54 firmware whi
   assert.deepEqual(readdirSync(new URL('firmware/', root)).sort(), allBins.map(id => id + '.bin').sort());
 
   const hashes = {
-    LUNA33_HYPERLUNA: '13f949c923c93ce2464d3e81fc64cda48f06f73790abf3f31e938b232708092f',
+    LUNA33_HYPERLUNA: '44f416e194cebf59389846d4a86f2ae2fae1bbbfc08defd96b2ae009821d182c',
     stock: '416f47366144d1773f37cc6b993f8f43332dba2746bc9cce13e732c038b93057',
-    LUNA33_820_ABS_STREAM: '3347c6a186d08eef016d6f3786baf441cfb9ada606f1572385de2f8d0123e8ab'
+    LUNA33_820_ABS_STREAM: '2650233d0f91c713a164bd984881a8545980d4b2910b601003d9f754de24b57a',
+    LUNA33_AT405_HYPERLUNA: '8f6547ea274c99f11b09f22e2ec2cdcb9d6f99b82f4053ae2451949758122aae',
+    LUNA33_AT405_STOCK: '1707688549aab4a78f5efa52ae16c302bbe5f7ee551c7bc2092072eac922daaf'
   };
   const db = catalogue.images[0];
   assert.equal(db.debounce_schema, 2); assert.equal(db.button_count, 5);
   assert.equal(db.features.per_button_debounce, true); assert.equal(db.features.independent_debounce, true);
   assert.equal(db.features.quiet_window, true); assert.equal(db.features.custom_landing_guard, true);
   assert.equal(db.features.wake_motion_preserve, true); assert.equal(db.features.reduced_smoothing, true);
+  assert.equal(db.features.usb_phase_lock, true); assert.equal(db.features.optical_frame_sync, true);
   assert.equal(db.config_storage_version, 4);
   for (const image of catalogue.images) {
     assert.equal(image.file, image.id + '.bin'); assert.equal(image.sha256, hashes[image.id]);
     if (image.id !== 'stock') {
-      assert.equal(image.name, image.id); assert.equal(image.implementation_revision, 54);
+      assert.equal(image.name, image.id); assert.equal(image.implementation_revision, 61);
       assert.equal(image.hardware_tested, true);
       assert.equal(image.paired_receiver, 'LUNA33_820_ABS_STREAM.bin');
+      assert.equal(image.paired_at405, 'LUNA33_AT405_HYPERLUNA.bin');
       assert.equal(image.features.phase, 'none'); assert.equal(image.capabilities & (2 | 4 | 128), 0);
     }
     const bytes = readFileSync(new URL('firmware/' + image.file, dist));
@@ -197,10 +201,12 @@ test('Pages artifact keeps standalone Vue 3 SPA and verified Rev 54 firmware whi
   }
   for (const rx of catalogue.receiver_images) {
     assert.equal(rx.file, rx.id + '.bin'); assert.equal(rx.sha256, hashes[rx.id]);
-    assert.equal(rx.target, 'nRF52820'); assert.equal(rx.dfu_target, 1);
-    assert.equal(rx.at405_modified, false); assert.equal(rx.hardware_tested, true);
+    assert.equal(rx.hardware_tested, true);
+    const expectedLen = rx.target === 'AT32F405' ? 30124 : 28672;
+    assert.equal(rx.bytes, expectedLen);
+    assert.equal(rx.dfu_target, rx.target === 'AT32F405' ? 0 : 1);
     const bytes = readFileSync(new URL('firmware/' + rx.file, dist));
-    assert.equal(bytes.length, 28672); assert.equal(createHash('sha256').update(bytes).digest('hex'), rx.sha256);
+    assert.equal(bytes.length, expectedLen); assert.equal(createHash('sha256').update(bytes).digest('hex'), rx.sha256);
     assert.deepEqual(bytes, readFileSync(new URL('firmware/' + rx.file, root)));
   }
 

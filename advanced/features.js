@@ -2,8 +2,9 @@
 // 5-key independent 0.1 ms debounce schema=2, 34 FPS presets, runtime save status, quiet window,
 // customizable non-latching Lift & Landing Guard, and per-slot reduced landing smoothing).
 export const MIN_REVISION = 54;
-export const PUBLIC_VERSION = 'v1.0.0';
-export const REVISION_LABELS = Object.freeze({54: PUBLIC_VERSION});
+export const PUBLIC_VERSION = 'v2.0.0';
+export const PUBLIC_VERSION_V1 = 'v1.0.0';
+export const REVISION_LABELS = Object.freeze({54: PUBLIC_VERSION_V1, 61: PUBLIC_VERSION});
 export const HYPERLUNA_VARIANT = Object.freeze({
   id: 2,
   name: 'LUNA33_HYPERLUNA',

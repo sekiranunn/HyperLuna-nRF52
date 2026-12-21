@@ -1,8 +1,10 @@
 <script setup>
-import {computed, ref, watch} from 'vue';
+import {computed, onBeforeUnmount, ref, watch} from 'vue';
 import {
   RATES, DPI_MIN, DPI_MAX, DPI_STEP, DPI_MAX_STAGES,
-  DEFAULT_DPI_COLORS, ANGLE_TUNE_MIN, ANGLE_TUNE_MAX
+  DEFAULT_DPI_COLORS, ANGLE_TUNE_MIN, ANGLE_TUNE_MAX,
+  PHASE_TARGET_DEFAULT, PHASE_TARGET_MIN, PHASE_TARGET_MAX,
+  decodeProfile
 } from '../../advanced/protocol.js';
 import {formatPeriodMs} from '../store/driver.js';
 import {lodHeight} from '../../advanced/lod.js';
@@ -102,6 +104,9 @@ function onDpiNumberInput(event, axis = 'both') {
 }
 
 const pollingHz = computed(() => RATES[props.store.state.legacy.polling] || 0);
+const isWiredConnection = computed(() => props.store.state.transportTarget === 0);
+const wiredPollingCapped = computed(() => isWiredConnection.value && pollingHz.value > 1000);
+const effectivePollingHz = computed(() => (wiredPollingCapped.value ? 1000 : pollingHz.value));
 const scanHz = computed(() => RATES[props.store.state.legacy.scan_rate] || 0);
 const currentLodMm = computed(() => lodHeight(props.store.state.legacy.lod));
 const activeAngle = computed(() => (
@@ -254,6 +259,275 @@ const saveMeta = computed(() => {
   if (rt.save === 3) return {cls: 'danger', text: '■ ERROR'};
   return {cls: 'ok', text: '■ SYNCED'};
 });
+
+const hasPhaseLockSupport = computed(() => (props.store.state.features?.implementationRevision || 0) >= 55);
+const hasCustomPhaseTarget = computed(() => (props.store.state.features?.implementationRevision || 0) >= 56);
+const hasFrameSyncSupport = computed(() => (props.store.state.features?.implementationRevision || 0) >= 61);
+const phaseTuneOpen = ref(false);
+const syncTelemRef = ref(null);
+const phaseMarks = [0, 31, 62, 95, 124];
+
+function onTuneOutsidePointer(event) {
+  if (!phaseTuneOpen.value) return;
+  const root = syncTelemRef.value;
+  if (root && !root.contains(event.target)) phaseTuneOpen.value = false;
+}
+
+function onTuneEscape(event) {
+  if (phaseTuneOpen.value && event.key === 'Escape') phaseTuneOpen.value = false;
+}
+
+function setTuneListeners(active) {
+  if (typeof document === 'undefined') return;
+  document.removeEventListener('pointerdown', onTuneOutsidePointer);
+  document.removeEventListener('keydown', onTuneEscape);
+  if (active) {
+    document.addEventListener('pointerdown', onTuneOutsidePointer);
+    document.addEventListener('keydown', onTuneEscape);
+  }
+}
+
+watch(phaseTuneOpen, open => setTuneListeners(open));
+onBeforeUnmount(() => setTuneListeners(false));
+
+watch(() => props.store.state.slot, () => {
+  phaseTuneOpen.value = false;
+});
+watch(() => props.store.state.draft.phaseLock, enabled => {
+  if (!enabled) phaseTuneOpen.value = false;
+});
+
+const currentPhaseTargetUs = computed(() => {
+  const raw = Number(props.store.state.draft.phaseTargetUs);
+  if (!Number.isFinite(raw)) return PHASE_TARGET_DEFAULT;
+  return Math.max(PHASE_TARGET_MIN, Math.min(PHASE_TARGET_MAX, Math.round(raw)));
+});
+
+const phaseSliderStyle = computed(() => {
+  const pct = (currentPhaseTargetUs.value / PHASE_TARGET_MAX) * 100;
+  return {
+    background: `linear-gradient(90deg, var(--cobalt) 0%, var(--cobalt) ${pct}%, var(--rule-strong) ${pct}%, var(--rule-strong) 100%)`
+  };
+});
+
+const syncMode = computed(() => (
+  props.store.state.draft.frameSync ? 'frameSync' : props.store.state.draft.phaseLock ? 'phase' : 'off'
+));
+
+const syncModeOptions = [
+  {value: 'off', label: '关闭'},
+  {value: 'phase', label: 'USB 相位锁'},
+  {value: 'frameSync', label: '光学帧同步'}
+];
+
+function selectSyncMode(mode) {
+  if (mode === 'frameSync' && hasFrameSyncSupport.value) {
+    props.store.state.draft.frameSync = true;
+    props.store.state.draft.phaseLock = false;
+    phaseTuneOpen.value = false;
+  } else if (mode === 'phase') {
+    props.store.state.draft.frameSync = false;
+    props.store.state.draft.phaseLock = true;
+  } else {
+    props.store.state.draft.frameSync = false;
+    props.store.state.draft.phaseLock = false;
+    phaseTuneOpen.value = false;
+  }
+}
+
+function togglePhaseLock() {
+  selectSyncMode(props.store.state.draft.phaseLock ? 'off' : 'phase');
+}
+
+function setPhaseTarget(value) {
+  const num = Math.round(Number(value));
+  if (!Number.isFinite(num)) return;
+  props.store.state.draft.phaseTargetUs = Math.max(PHASE_TARGET_MIN, Math.min(PHASE_TARGET_MAX, num));
+}
+
+function stepPhaseTarget(delta) {
+  setPhaseTarget(currentPhaseTargetUs.value + delta);
+}
+
+function onPhaseSliderInput(event) {
+  setPhaseTarget(event.target.value);
+}
+
+function onPhaseNumberChange(event) {
+  const val = Number(event.target.value);
+  if (Number.isFinite(val)) {
+    const clamped = Math.max(PHASE_TARGET_MIN, Math.min(PHASE_TARGET_MAX, Math.round(val)));
+    props.store.state.draft.phaseTargetUs = clamped;
+    event.target.value = String(clamped);
+  } else {
+    event.target.value = String(currentPhaseTargetUs.value);
+  }
+}
+
+const baseDecoded = computed(() => (
+  props.store.state.base.raw?.length === 16 ? decodeProfile(props.store.state.base.raw) : null
+));
+
+const isEditingNonActiveSlot = computed(() => (
+  props.store.state.slot !== props.store.state.base.active
+));
+
+const phaseDraftDirty = computed(() => {
+  const saved = baseDecoded.value;
+  if (!saved) return false;
+  if (Boolean(props.store.state.draft.phaseLock) !== Boolean(saved.phaseLock)) return true;
+  if (Boolean(props.store.state.draft.frameSync) !== Boolean(saved.frameSync)) return true;
+  if (props.store.state.draft.phaseLock && hasCustomPhaseTarget.value && currentPhaseTargetUs.value !== saved.phaseTargetUs) {
+    return true;
+  }
+  return false;
+});
+
+const phaseReceiverTargetWarning = computed(() => {
+  const ph = props.store.state.receiverPhase;
+  if (props.store.state.transportTarget !== 2 || !ph || ph.targetPhaseUs === PHASE_TARGET_DEFAULT) return false;
+  const mp = props.store.state.mousePhase;
+  if (mp) return mp.activeEnabled;
+  if (!isEditingNonActiveSlot.value && baseDecoded.value) return baseDecoded.value.phaseLock || baseDecoded.value.frameSync;
+  return true;
+});
+
+function formatSnapshotTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+const phaseSnapshotTime = computed(() => (
+  formatSnapshotTime(props.store.state.mouseFrameSyncAt || props.store.state.mousePhaseAt || props.store.state.receiverPhaseAt)
+));
+
+const phaseActiveSummary = computed(() => {
+  const t = props.store.t;
+  const mp = props.store.state.mousePhase;
+  if (!mp || (!isEditingNonActiveSlot.value && !phaseDraftDirty.value)) return '';
+  if (mp.activeFrameSync) {
+    return t('当前生效：槽 {slot} · 光学帧同步', {slot: mp.activeSlot});
+  }
+  return mp.activeEnabled
+    ? t('当前生效：槽 {slot} · USB 相位锁 · 目标 {us} µs', {slot: mp.activeSlot, us: mp.activeTargetUs})
+    : t('当前生效：槽 {slot} · 关闭', {slot: mp.activeSlot});
+});
+
+const phaseStatusPrimary = computed(() => {
+  const t = props.store.t;
+  if (props.store.state.transportTarget !== 2) {
+    return {cls: 'muted', text: t('仅 2.4G 无线生效（当前为有线 USB）')};
+  }
+  const ph = props.store.state.receiverPhase;
+  const mp = props.store.state.mousePhase;
+  const fs = props.store.state.mouseFrameSync;
+  const saved = baseDecoded.value;
+  if (mp) {
+    if (!mp.activeEnabled) {
+      return {
+        cls: 'muted',
+        text: hasFrameSyncSupport.value ? t('同步已关闭') : t('相位锁已关闭')
+      };
+    }
+    if (mp.activeFrameSync) {
+      if (fs?.active) {
+        return {
+          cls: Math.abs(mp.lastErrUs) <= 3 ? 'ok' : 'cobalt',
+          text: t('光学帧同步已锁定')
+        };
+      }
+      if (!isEditingNonActiveSlot.value && pollingHz.value > 0 && pollingHz.value < 1000) {
+        return {
+          cls: 'cobalt',
+          text: t('已回落 USB 相位锁（帧同步需 1K–8K）')
+        };
+      }
+      if (mp.phaseLocked) {
+        return {cls: 'cobalt', text: t('等待光学帧同步稳定')};
+      }
+      if (ph && !ph.usbHsLocked) {
+        return {cls: 'warn', text: t('未锁定 USB HS')};
+      }
+      return {cls: 'muted', text: t('等待无线同步')};
+    }
+    if (mp.phaseLocked) {
+      return {
+        cls: Math.abs(mp.lastErrUs) <= 3 ? 'ok' : 'cobalt',
+        text: Math.abs(mp.lastErrUs) <= 3 ? t('USB 相位已锁定') : t('USB 相位收敛中')
+      };
+    }
+    if (ph && !ph.usbHsLocked) {
+      return {cls: 'warn', text: t('未锁定 USB HS')};
+    }
+    return {cls: 'muted', text: t('等待无线同步')};
+  }
+  if (props.store.state.phaseReadError && !ph) {
+    return {cls: 'warn', text: t('相位状态读取失败，请点击重试')};
+  }
+  const isActiveSlot = !isEditingNonActiveSlot.value;
+  if (isActiveSlot && saved && !saved.phaseLock && !saved.frameSync) {
+    return {cls: 'muted', text: hasFrameSyncSupport.value ? t('同步已关闭') : t('相位锁已关闭')};
+  }
+  if (!ph) {
+    return {cls: 'muted', text: t('目标 {us} µs', {us: saved?.phaseTargetUs ?? PHASE_TARGET_DEFAULT})};
+  }
+  if (!ph.usbHsLocked) {
+    return {cls: 'warn', text: t('未锁定 USB HS')};
+  }
+  if (ph.lastPhaseUs === null || ph.lastPhaseUs === undefined) {
+    return {cls: 'muted', text: t('HS 锁定 · 等待无线帧')};
+  }
+  return {cls: 'ok', text: t('接收器 USB HS 已锁定')};
+});
+
+const syncMetrics = computed(() => {
+  const t = props.store.t;
+  if (props.store.state.transportTarget !== 2) return [];
+  const ph = props.store.state.receiverPhase;
+  const mp = props.store.state.mousePhase;
+  const fs = props.store.state.mouseFrameSync;
+  const saved = baseDecoded.value;
+  const rxCell = {
+    key: t('末包'),
+    tip: t('接收器 USB HS 末包相位，仅作辅助参考'),
+    val: !ph
+      ? '—'
+      : !ph.usbHsLocked
+        ? t('HS 未锁')
+        : (ph.lastPhaseUs === null || ph.lastPhaseUs === undefined ? t('等待帧') : `${ph.lastPhaseUs} µs`),
+    cls: !ph ? 'muted' : !ph.usbHsLocked ? 'warn' : (ph.lastPhaseUs === null || ph.lastPhaseUs === undefined ? 'muted' : 'ink')
+  };
+  if (mp) {
+    if (!mp.activeEnabled) return [];
+    const errStr = mp.lastErrUs > 0 ? `+${mp.lastErrUs}` : String(mp.lastErrUs);
+    const firstCell = mp.activeFrameSync
+      ? {
+          key: t('同步点'),
+          val: fs?.active ? `${fs.tSyncUs} µs` : '—',
+          cls: fs?.active ? 'ink' : 'muted'
+        }
+      : {
+          key: t('目标'),
+          val: `${mp.activeTargetUs} µs`,
+          cls: 'ink'
+        };
+    const errCell = {
+      key: t('误差'),
+      val: mp.phaseLocked ? `${errStr} µs` : '—',
+      cls: !mp.phaseLocked ? 'muted' : (Math.abs(mp.lastErrUs) <= 3 ? 'ok' : 'cobalt')
+    };
+    return [firstCell, errCell, rxCell];
+  }
+  const isActiveSlot = !isEditingNonActiveSlot.value;
+  if (!ph || (isActiveSlot && saved && !saved.phaseLock && !saved.frameSync)) return [];
+  return [
+    {key: t('目标'), val: `${saved?.phaseTargetUs ?? PHASE_TARGET_DEFAULT} µs`, cls: 'ink'},
+    {key: t('接收器 HS'), val: ph.usbHsLocked ? t('已锁定') : t('未锁定'), cls: ph.usbHsLocked ? 'ok' : 'warn'},
+    rxCell
+  ];
+});
 </script>
 
 <template>
@@ -294,7 +568,7 @@ const saveMeta = computed(() => {
           </svg>
 
           <div class="ortho-meta om-tl tabular">DPI<b>{{ isXyDiverged ? `${activeStageObj.x}/${activeStageObj.y}` : activeStageObj.x }}</b></div>
-          <div class="ortho-meta om-tr tabular">RATE<b>{{ pollingHz }} Hz</b></div>
+          <div class="ortho-meta om-tr tabular">RATE<b>{{ effectivePollingHz }} Hz</b></div>
           <div class="ortho-meta om-bl tabular">LOD<b>{{ currentLodMm !== null ? `${currentLodMm.toFixed(1)} mm` : '—' }}</b></div>
           <div v-if="store.state.base.angleTune !== null" class="ortho-meta om-br tabular">
             AXIS<b>{{ activeAngle > 0 ? '+' : '' }}{{ activeAngle }}°</b>
@@ -386,11 +660,17 @@ const saveMeta = computed(() => {
             <div class="dpi-head-tools">
               <button
                 type="button"
-                :class="['xy-toggle', {active: xySplit}]"
+                role="switch"
+                :aria-checked="xySplit"
+                :aria-label="store.t('独立 X/Y')"
+                :class="['swiss-toggle', {on: xySplit}]"
                 :disabled="store.state.busy"
-                :aria-pressed="xySplit"
                 @click="toggleXySplit"
-              >{{ store.t('独立 X/Y') }}</button>
+              >
+                <span class="st-txt">{{ store.t('独立 X/Y') }}</span>
+                <span class="st-state tabular">{{ xySplit ? 'ON' : 'OFF' }}</span>
+                <span class="bin-sq"></span>
+              </button>
 
               <div v-if="!xySplit" class="step-box tabular">
                 <button
@@ -573,13 +853,19 @@ const saveMeta = computed(() => {
 
           <div class="hz-lockup">
             <div class="dpi-figure">
-              <span class="hz-monument brand tabular">{{ pollingHz }}</span>
+              <span class="hz-monument brand tabular">{{ effectivePollingHz }}</span>
               <span class="dpi-u">Hz</span>
             </div>
             <div class="hz-period-tag tabular">
               <span>INTERVAL</span>
-              <b>{{ formatPeriodMs(pollingHz) }}</b>
+              <b>{{ formatPeriodMs(effectivePollingHz) }}</b>
             </div>
+          </div>
+
+          <div v-if="isWiredConnection" class="phase-meta-note warn tabular">
+            {{ wiredPollingCapped
+              ? store.t('有线最高 1000 Hz（槽位无线配置为 {hz} Hz）', {hz: pollingHz})
+              : store.t('有线最高 1000 Hz（2000–8000 Hz 仅 2.4G 无线生效）') }}
           </div>
 
           <div class="swiss-seg tabular">
@@ -607,6 +893,191 @@ const saveMeta = computed(() => {
                 :class="['ss-b', {active: scanHz === item.hz}]"
                 @click="store.state.legacy.scan_rate = item.value"
               >{{ item.hz }}</button>
+            </div>
+          </div>
+
+          <div v-if="hasPhaseLockSupport" class="phase-band">
+            <div class="t-head phase-head">
+              <div class="phase-title-group">
+                <span class="t-name">{{ hasFrameSyncSupport ? store.t('同步模式') : store.t('USB 相位锁') }}</span>
+                <span class="phase-tip-wrap" tabindex="0">
+                  <span class="phase-tip-i" aria-hidden="true">?</span>
+                  <span :class="['phase-tip-pop', {'sync-tip-pop': hasFrameSyncSupport}]" role="tooltip">
+                    <template v-if="hasFrameSyncSupport">
+                      <span class="tip-row"><b>{{ store.t('关闭') }}</b>{{ store.t('原厂自由采样与发射，不介入节拍同步。') }}</span>
+                      <span class="tip-row"><b>{{ store.t('USB 相位锁') }}</b>{{ store.t('对齐无线发射与 USB 125 µs 微帧，2.4G 全轮询率生效。') }}</span>
+                      <span class="tip-row"><b>{{ store.t('光学帧同步') }}</b>{{ store.t('以 8,000 Hz 硬件脉冲将传感器曝光与无线发射节拍对齐，消除采样与传输间的拍频抖动（1K–8K 生效，推荐使用 4K；低于 1K 自动回退 USB 相位锁）。') }}</span>
+                      <span class="tip-row tip-note">
+                        <span>{{ store.t('使用帧同步时，请确保鼠标平放于垫面时不被识别为离地（可在「表面光学」确认，必要时适当调高 LOD）。') }}</span>
+                        <span>{{ store.t('镜面/透明玻璃等特殊表面会使传感器自动进入玻璃模式，曝光时间被拉长而无法维持帧同步锁拍，此时会自动回退 USB 相位锁。') }}</span>
+                      </span>
+                    </template>
+                    <template v-else>
+                      {{ store.t('同步鼠标无线发射节拍与主机 USB 125 µs 微帧，降低高回报率抖动与传输延迟。') }}
+                    </template>
+                  </span>
+                </span>
+              </div>
+
+              <button
+                v-if="!hasFrameSyncSupport"
+                type="button"
+                role="switch"
+                :aria-checked="Boolean(store.state.draft.phaseLock)"
+                :aria-label="store.t('USB 相位锁')"
+                :class="['swiss-toggle', 'compact', {on: store.state.draft.phaseLock}]"
+                :disabled="store.state.busy"
+                @click="togglePhaseLock"
+              >
+                <span class="st-state tabular">{{ store.state.draft.phaseLock ? 'ON' : 'OFF' }}</span>
+                <span class="bin-sq"></span>
+              </button>
+            </div>
+
+            <div
+              v-if="hasFrameSyncSupport"
+              class="grid-strip sync-seg tabular"
+              role="radiogroup"
+              :aria-label="store.t('同步模式')"
+            >
+              <button
+                v-for="opt in syncModeOptions"
+                :key="opt.value"
+                type="button"
+                role="radio"
+                :aria-checked="syncMode === opt.value"
+                :disabled="store.state.busy"
+                :class="['gs-b', {active: syncMode === opt.value}]"
+                @click="selectSyncMode(opt.value)"
+              >{{ store.t(opt.label) }}</button>
+            </div>
+
+            <div ref="syncTelemRef" class="sync-telem tabular">
+              <div class="phase-sub">
+                <div class="phase-live">
+                  <span :class="['phase-sq', phaseStatusPrimary.cls]" aria-hidden="true"></span>
+                  <span :class="['phase-live-txt', phaseStatusPrimary.cls]">{{ phaseStatusPrimary.text }}</span>
+                  <span
+                    v-if="phaseDraftDirty"
+                    class="phase-draft-pill"
+                    :title="phaseActiveSummary || store.t('草稿待应用 · 点击下方「应用并保存」写入鼠标')"
+                  >{{ store.t('待保存') }}</span>
+                </div>
+
+                <div v-if="syncMetrics.length" class="sync-metrics-inline">
+                  <span v-for="(cell, idx) in syncMetrics" :key="idx" class="smi-item">
+                    <span class="smi-k">{{ cell.key }}</span>
+                    <b :class="['smi-v', cell.cls]">{{ cell.val }}</b>
+                    <span v-if="cell.tip" class="phase-tip-wrap tip-right" tabindex="0">
+                      <span class="phase-tip-i sm-tip-i" aria-hidden="true">?</span>
+                      <span class="phase-tip-pop" role="tooltip">{{ cell.tip }}</span>
+                    </span>
+                  </span>
+                </div>
+
+                <div class="phase-tools">
+                  <button
+                    v-if="hasCustomPhaseTarget && syncMode === 'phase'"
+                    type="button"
+                    class="sbtn-rule phase-tune-btn"
+                    :aria-expanded="phaseTuneOpen"
+                    :disabled="store.state.busy"
+                    @click="phaseTuneOpen = !phaseTuneOpen"
+                  >
+                    <span>{{ phaseTuneOpen ? store.t('收起微调') : (syncMetrics.length ? store.t('微调') : store.t('目标 {us} µs', {us: currentPhaseTargetUs})) }}</span>
+                    <span class="phase-caret" aria-hidden="true">{{ phaseTuneOpen ? '▴' : '▾' }}</span>
+                  </button>
+                  <span v-if="store.state.transportTarget === 2 && phaseSnapshotTime" class="phase-ts">{{ phaseSnapshotTime }}</span>
+                  <button
+                    v-if="store.state.transportTarget === 2 && hasPhaseLockSupport"
+                    type="button"
+                    class="phase-refresh"
+                    :disabled="store.state.busy || store.state.receiverPhaseBusy"
+                    :title="phaseSnapshotTime ? `${store.t('刷新相位状态')} (${phaseSnapshotTime})` : store.t('刷新相位状态')"
+                    :aria-label="store.t('刷新相位状态')"
+                    @click="store.readReceiverPhase({silent: false})"
+                  >↻</button>
+                </div>
+              </div>
+
+              <div v-if="hasCustomPhaseTarget && syncMode === 'phase' && phaseTuneOpen" class="phase-drawer" role="dialog" :aria-label="store.t('目标相位微调')">
+                <div class="t-head">
+                  <span class="phase-drawer-k">{{ store.t('目标相位微调') }}</span>
+                  <button
+                    v-if="currentPhaseTargetUs !== PHASE_TARGET_DEFAULT"
+                    type="button"
+                    class="reset-rule tabular"
+                    :disabled="store.state.busy"
+                    @click="setPhaseTarget(PHASE_TARGET_DEFAULT)"
+                  >{{ store.t('恢复默认 (95 µs)') }}</button>
+                  <span v-else class="phase-def-tag tabular">{{ store.t('默认 95 µs') }}</span>
+                </div>
+
+                <div class="phase-ctrl-row">
+                  <div class="phase-slider-col">
+                    <input
+                      class="swiss-range"
+                      type="range"
+                      :min="PHASE_TARGET_MIN"
+                      :max="PHASE_TARGET_MAX"
+                      step="1"
+                      :value="currentPhaseTargetUs"
+                      :style="phaseSliderStyle"
+                      :disabled="store.state.busy"
+                      :aria-label="store.t('目标相位')"
+                      @input="onPhaseSliderInput"
+                    />
+                    <div class="ruler-scale compact tabular">
+                      <button
+                        v-for="mark in phaseMarks"
+                        :key="mark"
+                        type="button"
+                        :disabled="store.state.busy"
+                        :class="['r-mark', {active: currentPhaseTargetUs === mark}]"
+                        :style="{left: `calc(5px + (100% - 10px) * ${mark / PHASE_TARGET_MAX})`}"
+                        @click="setPhaseTarget(mark)"
+                      >{{ mark }}</button>
+                    </div>
+                  </div>
+
+                  <div class="step-box compact tabular">
+                    <button
+                      class="step-b"
+                      type="button"
+                      :disabled="store.state.busy || currentPhaseTargetUs <= PHASE_TARGET_MIN"
+                      aria-label="-1 µs"
+                      @click="stepPhaseTarget(-1)"
+                    >−</button>
+                    <input
+                      class="step-in phase-in tabular"
+                      type="number"
+                      :min="PHASE_TARGET_MIN"
+                      :max="PHASE_TARGET_MAX"
+                      step="1"
+                      :value="currentPhaseTargetUs"
+                      :disabled="store.state.busy"
+                      :aria-label="store.t('目标相位')"
+                      @change="onPhaseNumberChange"
+                    />
+                    <button
+                      class="step-b"
+                      type="button"
+                      :disabled="store.state.busy || currentPhaseTargetUs >= PHASE_TARGET_MAX"
+                      aria-label="+1 µs"
+                      @click="stepPhaseTarget(1)"
+                    >+</button>
+                  </div>
+                </div>
+
+                <div class="phase-note">{{ store.t('默认 95 µs 适配多数主机 USB 125 µs 节拍，修改并保存后写入鼠标板载存储。') }}</div>
+              </div>
+            </div>
+
+            <div v-if="isEditingNonActiveSlot" class="phase-meta-note warn tabular">
+              {{ store.t('正在编辑配置槽 {slot}（当前生效为配置槽 {active}，保存不会切换活动槽）', {slot: store.state.slot, active: store.state.base.active}) }}
+            </div>
+            <div v-if="phaseReceiverTargetWarning" class="phase-meta-note warn tabular">
+              {{ store.t('接收器基准为 {rx} µs（非默认 95 µs），鼠标偏移将叠加生效', {rx: store.state.receiverPhase.targetPhaseUs}) }}
             </div>
           </div>
         </div>
@@ -1000,9 +1471,9 @@ const saveMeta = computed(() => {
 /* Right Open Editorial Swiss Grid */
 .work-grid {
   display: grid;
-  grid-template-rows: minmax(184px, auto) minmax(244px, 1fr) minmax(236px, 1fr);
+  grid-template-rows: minmax(168px, auto) minmax(256px, auto) minmax(220px, 1fr);
   min-height: 0;
-  padding-bottom: 52px;
+  padding-bottom: 48px;
 }
 
 /* ROW 1: DPI */
@@ -1013,7 +1484,7 @@ const saveMeta = computed(() => {
 }
 
 .dpi-mast {
-  padding: 20px 28px 16px;
+  padding: 16px 28px 14px;
   border-right: 1px solid var(--rule);
   display: flex;
   flex-direction: column;
@@ -1123,11 +1594,11 @@ const saveMeta = computed(() => {
 }
 
 .dpi-ruler-bay {
-  padding: 20px 32px 16px;
+  padding: 16px 32px 14px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .dpi-head-tools {
@@ -1136,28 +1607,59 @@ const saveMeta = computed(() => {
   gap: 14px;
 }
 
-.xy-toggle {
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--rule-strong);
+.swiss-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-top: 2px solid var(--rule-strong);
   background: transparent;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  color: var(--ink-2);
   white-space: nowrap;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
-.xy-toggle:hover:not(:disabled) {
-  border-color: var(--ink);
+.swiss-toggle:hover:not(:disabled) {
+  background: var(--paper-tint);
+}
+
+.swiss-toggle.on {
+  border-top: 3px solid var(--cobalt);
+  background: var(--cobalt-soft);
+}
+
+.st-txt {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.swiss-toggle.on .st-txt {
   color: var(--ink);
 }
 
-.xy-toggle.active {
+.st-state {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+
+.swiss-toggle.on .st-state {
+  color: var(--cobalt);
+}
+
+.swiss-toggle .bin-sq {
+  width: 8.5px;
+  height: 8.5px;
+  border: 1.5px solid var(--ink-3);
+  display: inline-block;
+}
+
+.swiss-toggle.on .bin-sq {
   border-color: var(--cobalt);
   background: var(--cobalt);
-  color: #ffffff;
 }
 
 .xy-stack {
@@ -1353,11 +1855,11 @@ const saveMeta = computed(() => {
 
 .poll-col {
   border-right: 1px solid var(--rule);
-  padding: 20px 28px;
+  padding: 14px 28px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 14px;
+  gap: 9px;
 }
 
 .hz-lockup {
@@ -1367,7 +1869,7 @@ const saveMeta = computed(() => {
 }
 
 .hz-monument {
-  font-size: 50px;
+  font-size: 42px;
   line-height: 0.85;
   letter-spacing: 0.015em;
   color: var(--ink);
@@ -1397,7 +1899,7 @@ const saveMeta = computed(() => {
 }
 
 .ss-b {
-  height: 31px;
+  height: 27px;
   border: 0;
   background: transparent;
   font-size: 12px;
@@ -1420,7 +1922,385 @@ const saveMeta = computed(() => {
 .scan-band {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
+}
+
+.phase-band {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--rule);
+}
+
+.grid-strip.sync-seg {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.sync-seg .gs-b {
+  height: 26px;
+}
+
+.phase-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swiss-toggle.compact {
+  height: 24px;
+  padding: 0 8px;
+  gap: 6px;
+}
+
+.phase-tip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  outline: none;
+}
+
+.phase-tip-i {
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--rule-strong);
+  color: var(--ink-3);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: help;
+}
+
+.phase-tip-wrap:hover .phase-tip-i,
+.phase-tip-wrap:focus-visible .phase-tip-i {
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+}
+
+.phase-tip-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  width: 246px;
+  padding: 7px 10px;
+  background: var(--inv-bg);
+  color: var(--inv-ink);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: 0;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.phase-tip-wrap:hover .phase-tip-pop,
+.phase-tip-wrap:focus-visible .phase-tip-pop {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.sync-tip-pop {
+  width: 312px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tip-row {
+  display: block;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.tip-row + .tip-row {
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--inv-ink) 16%, transparent);
+}
+
+.tip-row b {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  margin-bottom: 1px;
+  color: var(--inv-ink);
+}
+
+.tip-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10.5px;
+  opacity: 0.78;
+}
+
+.phase-tip-wrap.tip-right .phase-tip-pop {
+  left: auto;
+  right: 0;
+  width: 210px;
+}
+
+.sync-telem {
+  position: relative;
+  min-height: 32px;
+  padding: 5px 10px;
+  background: var(--paper-tint);
+  border: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.phase-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-height: 20px;
+}
+
+.phase-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.phase-draft-pill {
+  padding: 1px 5px;
+  border: 1px solid var(--cobalt);
+  color: var(--cobalt);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.sync-metrics-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.smi-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.smi-item + .smi-item {
+  padding-left: 9px;
+  border-left: 1px solid var(--rule);
+}
+
+.smi-k {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.smi-v {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.smi-v.ok {
+  color: var(--ok);
+}
+
+.smi-v.cobalt {
+  color: var(--cobalt);
+}
+
+.smi-v.warn {
+  color: #c4760a;
+}
+
+.smi-v.muted {
+  color: var(--ink-3);
+  font-weight: 600;
+}
+
+.phase-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.phase-ts {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--ink-3);
+  letter-spacing: 0.02em;
+}
+
+@media (max-width: 1580px) {
+  .phase-ts {
+    display: none;
+  }
+}
+
+.sm-tip-i {
+  width: 12px;
+  height: 12px;
+  font-size: 8.5px;
+}
+
+.phase-sq {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  display: inline-block;
+  background: var(--ink-3);
+}
+
+.phase-sq.ok {
+  background: var(--ok);
+}
+
+.phase-sq.cobalt {
+  background: var(--cobalt);
+}
+
+.phase-sq.warn {
+  background: #c4760a;
+}
+
+.phase-live-txt {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.phase-live-txt.ok {
+  color: var(--ok);
+}
+
+.phase-live-txt.cobalt {
+  color: var(--cobalt);
+}
+
+.phase-live-txt.warn {
+  color: #c4760a;
+}
+
+.phase-meta-note {
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
+.phase-meta-note.cobalt {
+  color: var(--cobalt);
+  font-weight: 600;
+}
+
+.phase-meta-note.warn {
+  color: #c4760a;
+  font-weight: 600;
+}
+
+.phase-refresh {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.1s ease, background-color 0.1s ease;
+}
+
+.phase-refresh:hover:not(:disabled) {
+  color: var(--cobalt);
+  background: var(--paper-tint);
+}
+
+.phase-tune-btn {
+  height: auto;
+  padding: 1px 0 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  border-bottom-width: 1px;
+  flex-shrink: 0;
+}
+
+.phase-caret {
+  font-size: 9px;
+  line-height: 1;
+}
+
+.phase-drawer {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: -1px;
+  right: -1px;
+  z-index: 40;
+  padding: 12px 14px;
+  background: var(--paper-elev);
+  border: 1px solid var(--rule-strong);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.phase-drawer-k {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.phase-def-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.phase-ctrl-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+}
+
+.phase-slider-col {
+  padding-top: 8px;
+}
+
+.step-in.phase-in {
+  width: 44px;
+}
+
+.phase-note {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--ink-3);
 }
 
 .timing-col {
@@ -1547,11 +2427,11 @@ const saveMeta = computed(() => {
 
 .matrix-col {
   border-right: 1px solid var(--rule);
-  padding: 20px 28px;
+  padding: 16px 28px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 14px;
+  gap: 10px;
 }
 
 .row-bot.single .matrix-col {
@@ -1561,12 +2441,12 @@ const saveMeta = computed(() => {
 .bin-row-3 {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;
-  gap: 16px;
+  gap: 14px;
 }
 
 .bin-tile {
-  height: 62px;
-  padding: 10px 10px 8px;
+  height: 58px;
+  padding: 9px 10px 7px;
   border: 0;
   border-top: 1.5px solid var(--rule-strong);
   background: transparent;
@@ -1624,7 +2504,7 @@ const saveMeta = computed(() => {
 }
 
 .compass-col {
-  padding: 20px 26px;
+  padding: 16px 26px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;

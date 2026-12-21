@@ -26,8 +26,21 @@ export const stockImage = {
   id: 'stock', name: '官方固件 0.26', file: 'stock.bin', bytes: 99008,
   sha256: '416f47366144d1773f37cc6b993f8f43332dba2746bc9cce13e732c038b93057'
 };
+export const at405StockImage = {
+  id: 'LUNA33_AT405_STOCK',
+  name: '官方 AT405 固件 0.26',
+  file: 'LUNA33_AT405_STOCK.bin',
+  target: 'AT32F405',
+  dfu_target: 0,
+  base: '0x08006000',
+  bytes: 30124,
+  sha256: '1707688549aab4a78f5efa52ae16c302bbe5f7ee551c7bc2092072eac922daaf',
+  hardware_tested: true,
+  at405_modified: false,
+  protocol: 'STOCK_AT405_026'
+};
 export function publicCatalogue(catalogue) {
-  const keys = ['id', 'name', 'file', 'sha256', 'bytes', 'recommended', 'features', 'variant_id', 'capabilities', 'hardware_tested', 'debounce_schema', 'button_count', 'implementation_revision', 'config_storage_version', 'paired_receiver'];
+  const keys = ['id', 'name', 'file', 'sha256', 'bytes', 'recommended', 'features', 'variant_id', 'capabilities', 'hardware_tested', 'debounce_schema', 'button_count', 'implementation_revision', 'config_storage_version', 'paired_receiver', 'paired_at405'];
   const rxKeys = ['id', 'name', 'file', 'target', 'dfu_target', 'base', 'bytes', 'sha256', 'hardware_tested', 'at405_modified', 'protocol'];
   const result = {
     application: 'Luna33', base: '0x6000', bytes: 99008,

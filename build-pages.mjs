@@ -3,7 +3,7 @@ import {readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, lstatSync, r
 import {resolve, dirname, relative, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
-import {frontendFiles, spaOfficialAssets, publicCatalogue, stockImage} from './publication-manifest.mjs';
+import {frontendFiles, spaOfficialAssets, publicCatalogue, stockImage, at405StockImage} from './publication-manifest.mjs';
 
 const root = fileURLToPath(new URL('./', import.meta.url));
 const out = resolve(root, '.pages-dist');
@@ -65,16 +65,20 @@ for (const path of spaOfficialAssets) {
 const catalogue = publicCatalogue(JSON.parse(readFileSync(resolve(root, 'variants/catalogue.json'), 'utf8')));
 if (catalogue.images.map(image => image.id).join(',') !== 'LUNA33_HYPERLUNA') throw Error('Unexpected firmware catalogue');
 catalogue.images.push(stockImage);
+catalogue.receiver_images = [...(catalogue.receiver_images ?? []), at405StockImage];
 for (const image of catalogue.images) {
   if (!/^[A-Za-z0-9_-]+\.bin$/.test(image.file)) throw Error('Invalid firmware path');
   const bytes = readFileSync(resolve(root, 'firmware', image.file));
   if (bytes.length !== 99008 || sha(bytes) !== image.sha256) throw Error(`Firmware hash mismatch: ${image.id}`);
   emit(`firmware/${image.file}`, bytes);
 }
-for (const rx of catalogue.receiver_images ?? []) {
+for (const rx of catalogue.receiver_images) {
   if (!/^[A-Za-z0-9_-]+\.bin$/.test(rx.file)) throw Error('Invalid receiver firmware path');
   const bytes = readFileSync(resolve(root, 'firmware', rx.file));
-  if (bytes.length !== 28672 || sha(bytes) !== rx.sha256) throw Error(`Receiver firmware hash mismatch: ${rx.id}`);
+  const expectedBytes = rx.target === 'AT32F405' ? 30124 : 28672;
+  if (bytes.length !== expectedBytes || bytes.length !== rx.bytes || sha(bytes) !== rx.sha256) {
+    throw Error(`Receiver firmware hash mismatch: ${rx.id}`);
+  }
   emit(`firmware/${rx.file}`, bytes);
 }
 

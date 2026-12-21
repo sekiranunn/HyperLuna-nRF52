@@ -1,10 +1,11 @@
 <script setup>
 import {computed, ref, watch, onBeforeUnmount} from 'vue';
-import {RATES} from '../../advanced/protocol.js';
+import {RATES, decodeProfile} from '../../advanced/protocol.js';
 import {
   computeGripAngle,
   computeTrueDpi,
   createPollingTracker,
+  getPollingWindow,
   pushPollingEvents,
   analyzePollingSamples,
   normalizeDoubleClickMs,
@@ -133,11 +134,37 @@ const exposureLabel = computed(() => {
   return props.store.t('曝光均衡');
 });
 
+const isFrameSyncEnabled = computed(() => {
+  if ((props.store.state.features?.implementationRevision || 0) < 61) return false;
+  const mp = props.store.state.mousePhase;
+  if (mp) return Boolean(mp.activeFrameSync);
+  if (props.store.state.base?.raw?.length === 16) {
+    return Boolean(decodeProfile(props.store.state.base.raw).frameSync);
+  }
+  return Boolean(props.store.state.draft?.frameSync);
+});
+
 const modeLabel = computed(() => {
   const m = opt.value;
   if (!m) return '—';
   const names = ['HP', 'LP', 'Office', 'Corded'];
   return `${names[m.perfCode] || 'Mode'} · ${m.awake ? 'Awake' : 'Rest'}`;
+});
+
+const surfaceTone = computed(() => {
+  const m = opt.value;
+  if (!m) return '';
+  if (m.lifted) return 'danger';
+  if (m.glassSurface) return 'warn';
+  return 'ok';
+});
+
+const surfaceLabel = computed(() => {
+  const m = opt.value;
+  if (!m) return '—';
+  if (m.lifted) return props.store.t('已抬起');
+  if (m.glassSurface) return props.store.t('玻璃表面');
+  return props.store.t('贴合垫面');
 });
 
 function fmtDelta(cur, base) {
@@ -426,20 +453,35 @@ function stageCompensatedDpi() {
 }
 
 // ================= 4. Polling Rate & Jitter =================
+const POLL_WINDOW_MS = 3000;
+const POLL_MAX_SAMPLES = 32000;
+const POLL_PEAK_BUCKET_MS = 1000;
+const POLL_FLUSH_INTERVAL_MS = 120;
+
 const pollPadEl = ref(null);
 const pollActive = ref(false);
 const pollIntervals = ref([]);
 const pollCounts = ref([]);
 const pollSource = ref('');
+const pollWholeSecPeakHz = ref(0);
+const pollWindowMs = ref(0);
 const pollLocked = computed(() => pollActive.value && lockedEl.value === pollPadEl.value);
 
+function makePollTracker() {
+  return createPollingTracker(POLL_MAX_SAMPLES, {
+    windowMs: POLL_WINDOW_MS,
+    wholeBucketMs: POLL_PEAK_BUCKET_MS
+  });
+}
+
 // Independent non-reactive trackers per browser event stream (no double-counting);
-// flushes to Vue at rAF cadence so 4K/8K events never choke the main thread.
-let pollRawTracker = createPollingTracker(1600);
-let pollMoveTracker = createPollingTracker(1600);
-let pollMouseTracker = createPollingTracker(1600);
+// fixed 3.0 s active time window + throttled UI flush (~8 Hz) prevents main-thread contention at 4K/8K.
+let pollRawTracker = makePollTracker();
+let pollMoveTracker = makePollTracker();
+let pollMouseTracker = makePollTracker();
 let pollDirty = false;
 let pollRafId = 0;
+let pollLastFlushMs = 0;
 
 function pickBestPollTracker() {
   let best = {name: 'COALESCED', tr: pollMoveTracker};
@@ -454,17 +496,21 @@ function pickBestPollTracker() {
 
 function flushPolling() {
   pollDirty = false;
+  pollLastFlushMs = performance.now();
   const {name, tr} = pickBestPollTracker();
+  const win = getPollingWindow(tr);
   pollSource.value = tr.totalEvents > 0 ? name : '';
-  pollIntervals.value = tr.intervals.slice();
-  pollCounts.value = tr.counts.slice();
+  pollIntervals.value = win.intervals;
+  pollCounts.value = win.counts;
+  pollWindowMs.value = win.durationMs;
+  pollWholeSecPeakHz.value = win.wholeSecPeakHz;
 }
 
 function schedulePollFlush() {
   if (pollRafId) return;
-  pollRafId = requestAnimationFrame(() => {
+  pollRafId = requestAnimationFrame(now => {
     pollRafId = 0;
-    if (pollDirty) flushPolling();
+    if (pollDirty && (now - pollLastFlushMs >= POLL_FLUSH_INTERVAL_MS)) flushPolling();
     if (pollActive.value) schedulePollFlush();
   });
 }
@@ -480,9 +526,18 @@ const handlePollRaw = event => feedPollTracker(pollRawTracker, event);
 const handlePollPointer = event => feedPollTracker(pollMoveTracker, event);
 const handlePollMouse = event => feedPollTracker(pollMouseTracker, event);
 
-const pollStats = computed(() =>
-  analyzePollingSamples(pollIntervals.value, pollCounts.value, configuredDpi.value)
-);
+const pollStats = computed(() => {
+  const stats = analyzePollingSamples(pollIntervals.value, pollCounts.value, configuredDpi.value, {
+    peakWindowMs: POLL_PEAK_BUCKET_MS,
+    wholeBucket: true
+  });
+  return stats.ready ? {...stats, peakHz: pollWholeSecPeakHz.value || 0} : stats;
+});
+
+const pollWindowLabel = computed(() => {
+  const ms = pollWindowMs.value || pollStats.value.durationMs || 0;
+  return ms > 0 ? `${(ms / 1000).toFixed(1)}s` : '';
+});
 
 function stopPollingCapture() {
   if (!pollActive.value) return;
@@ -510,12 +565,15 @@ async function startPollingCapture() {
     props.store.fail(Error('浏览器未锁定光标，请稍候 1 秒后重试'));
     return;
   }
-  pollRawTracker = createPollingTracker(1600);
-  pollMoveTracker = createPollingTracker(1600);
-  pollMouseTracker = createPollingTracker(1600);
+  pollRawTracker = makePollTracker();
+  pollMoveTracker = makePollTracker();
+  pollMouseTracker = makePollTracker();
   pollIntervals.value = [];
   pollCounts.value = [];
   pollSource.value = '';
+  pollWholeSecPeakHz.value = 0;
+  pollWindowMs.value = 0;
+  pollLastFlushMs = 0;
   pollDirty = false;
   pollActive.value = true;
   if ('onpointerrawupdate' in window) {
@@ -527,12 +585,15 @@ async function startPollingCapture() {
 }
 
 function clearPolling() {
-  pollRawTracker = createPollingTracker(1600);
-  pollMoveTracker = createPollingTracker(1600);
-  pollMouseTracker = createPollingTracker(1600);
+  pollRawTracker = makePollTracker();
+  pollMoveTracker = makePollTracker();
+  pollMouseTracker = makePollTracker();
   pollIntervals.value = [];
   pollCounts.value = [];
   pollSource.value = '';
+  pollWholeSecPeakHz.value = 0;
+  pollWindowMs.value = 0;
+  pollLastFlushMs = 0;
   pollDirty = false;
 }
 
@@ -756,7 +817,7 @@ const toolItems = computed(() => [
     num: '01',
     label: '表面光学',
     summary: opt.value ? `SQUAL ${opt.value.squal}` : '—',
-    tone: opt.value ? (opt.value.squalGrade === 'poor' ? 'danger' : 'cobalt') : ''
+    tone: opt.value ? (opt.value.squalGrade === 'poor' ? 'danger' : opt.value.glassSurface ? 'warn' : 'cobalt') : ''
   },
   {
     id: 'angle',
@@ -935,9 +996,14 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="opt-state-col">
-              <span class="idx-label">{{ store.t('表面状态') }}</span>
-              <div :class="['state-big', opt.lifted ? 'danger' : 'ok']">
-                {{ store.t(opt.lifted ? '已抬起' : '贴合垫面') }}
+              <div class="idx-head">
+                <span class="idx-label">{{ store.t('表面状态') }}</span>
+                <span v-if="opt.glassSurface && !opt.lifted && isFrameSyncEnabled" class="opt-state-tag warn tabular">
+                  {{ store.t('帧同步自动回退') }}
+                </span>
+              </div>
+              <div :class="['state-big', surfaceTone]">
+                {{ surfaceLabel }}
               </div>
               <div class="hero-sub tabular">{{ opt.isPaw3950 ? 'PAW3950' : 'SENSOR' }} · {{ modeLabel }}</div>
             </div>
@@ -1003,7 +1069,7 @@ onBeforeUnmount(() => {
                 <span class="m-val brand">0x{{ store.byte(opt.motion) }}</span>
                 <span class="m-u">MODE 0x{{ store.byte(opt.mode) }}</span>
               </div>
-              <span class="m-sub">LIFT {{ opt.lifted ? 1 : 0 }} · AWAKE {{ opt.awake ? 1 : 0 }}</span>
+              <span class="m-sub">LIFT {{ opt.lifted ? 1 : 0 }} · GLASS {{ opt.glassSurface ? 1 : 0 }} · AWAKE {{ opt.awake ? 1 : 0 }}</span>
             </div>
           </div>
         </template>
@@ -1235,7 +1301,7 @@ onBeforeUnmount(() => {
               {{ store.t(pollLocked ? '采样中 · 匀速画圈移动 · ESC 停止' : '点击画布开始，匀速画圈移动采样 · ESC 停止') }}
             </span>
             <span :class="['idx-label', {cobalt: pollLocked}]">
-              {{ pollLocked ? '■ LOCKED · ' : '' }}{{ pollSource ? `${pollSource} · ` : '' }}N {{ pollStats.count }}
+              {{ pollLocked ? '■ LOCKED · ' : '' }}{{ pollSource ? `${pollSource} · ` : '' }}{{ pollWindowLabel ? `${pollWindowLabel} · ` : '' }}N {{ pollStats.count }}
             </span>
           </div>
 
@@ -1246,9 +1312,9 @@ onBeforeUnmount(() => {
             </div>
             <div class="poll-side">
               <div class="poll-stat">
-                <span>PEAK</span>
-                <b>{{ pollStats.ready ? `${pollStats.peakHz} Hz` : '—' }}</b>
-                <em class="swiss-tip" role="tooltip">{{ store.t('100 ms 窗口峰值回报率') }}</em>
+                <span>1s PEAK</span>
+                <b>{{ pollStats.ready && pollStats.peakHz > 0 ? `${pollStats.peakHz} Hz` : '—' }}</b>
+                <em class="swiss-tip" role="tooltip">{{ store.t('按完整 1 秒整窗统计的最高稳态回报率（需连续移动满 1 秒）') }}</em>
               </div>
               <div class="poll-stat">
                 <span>MAD</span>
@@ -1695,6 +1761,13 @@ onBeforeUnmount(() => {
   flex-direction: column;
   justify-content: space-between;
   gap: 12px;
+}
+
+.opt-state-tag {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
 .hero-num-row {

@@ -31,7 +31,12 @@ export function decodeOpticalDiagnostics(values) {
 
   const shutter = (shutterHigh << 8) | shutterLow;
   const contrast = Math.max(0, rawMax - rawMin);
-  const lifted = Boolean(motion & 0x10);
+  // PAW3950 Motion (00:02) silicon bit map:
+  //   bit 3 (0x08): Lift_Stat (1 = lifted off surface, 0 = on surface; bit 4 is sticky 0xB4 on flat pad)
+  //   bit 2 (0x04): Surface classifier (1 = normal opaque pad, 0 = glass / specular surface)
+  const lifted = Boolean(motion & 0x08);
+  const surfaceNormal = Boolean(motion & 0x04);
+  const glassSurface = !surfaceNormal;
   const awake = Boolean(mode & 0x80);
   const perfCode = mode & 0x03;
 
@@ -57,6 +62,8 @@ export function decodeOpticalDiagnostics(values) {
     revisionId,
     motion,
     lifted,
+    surfaceNormal,
+    glassSurface,
     squal,
     featuresCount: squal * 4,
     squalGrade,
@@ -206,15 +213,33 @@ export function computeTrueDpi(dx, dy, distanceMm, configuredDpi) {
  * Preserves coalesced sub-events even when browser timer coarsening (0.1 ms / 1 ms)
  * assigns identical timestamps to consecutive hardware packets in the same batch.
  */
-export function createPollingTracker(maxSamples = 1600) {
+export function createPollingTracker(maxSamples = 32000, {windowMs = 0, wholeBucketMs = 1000} = {}) {
   return {
     maxSamples,
+    windowMs: Math.max(0, Number(windowMs) || 0),
+    wholeBucketMs: Math.max(100, Number(wholeBucketMs) || 1000),
+    windowSumMs: 0,
+    head: 0,
+    secBucketMs: 0,
+    secBucketCount: 0,
+    wholeSecPeakHz: 0,
     lastTs: 0,
     sameCount: 0,
     sameCounts: [],
     intervals: [],
     counts: [],
     totalEvents: 0
+  };
+}
+
+export function getPollingWindow(tracker) {
+  if (!tracker) return {intervals: [], counts: [], durationMs: 0, wholeSecPeakHz: 0};
+  const h = tracker.head || 0;
+  return {
+    intervals: h > 0 ? tracker.intervals.slice(h) : tracker.intervals.slice(),
+    counts: h > 0 ? tracker.counts.slice(h) : tracker.counts.slice(),
+    durationMs: tracker.windowSumMs || 0,
+    wholeSecPeakHz: tracker.wholeSecPeakHz || 0
   };
 }
 
@@ -239,10 +264,13 @@ export function pushPollingEvents(tracker, events) {
       tracker.lastTs = ts;
       tracker.sameCount = 0;
       tracker.sameCounts.length = 0;
+      tracker.secBucketMs = 0;
+      tracker.secBucketCount = 0;
       continue;
     }
     if (dt <= 0.001) {
-      if (tracker.sameCount < 64) {
+      // Allow full 60/120 Hz vsync coalesced 8K batches (up to 512 sub-events) without truncation
+      if (tracker.sameCount < 512) {
         tracker.sameCount++;
         tracker.sameCounts.push(c);
       }
@@ -252,22 +280,51 @@ export function pushPollingEvents(tracker, events) {
       tracker.lastTs = ts;
       tracker.sameCount = 0;
       tracker.sameCounts.length = 0;
+      tracker.secBucketMs = 0;
+      tracker.secBucketCount = 0;
       continue;
     }
 
     const n = tracker.sameCount + 1;
     const stepDt = dt / n;
-    if (stepDt > 0.04 && stepDt <= 25) {
+    // Preserve sub-0.04 ms coalesced OS/Chromium micro-bursts so total event count / elapsed time stays exact
+    if (stepDt > 0 && stepDt <= 25) {
       for (let i = 0; i < tracker.sameCount; i++) {
         tracker.intervals.push(stepDt);
         tracker.counts.push(tracker.sameCounts[i]);
+        tracker.windowSumMs += stepDt;
       }
       tracker.intervals.push(stepDt);
       tracker.counts.push(c);
-      if (tracker.intervals.length > tracker.maxSamples) {
-        const drop = tracker.intervals.length - tracker.maxSamples;
-        tracker.intervals.splice(0, drop);
-        tracker.counts.splice(0, drop);
+      tracker.windowSumMs += stepDt;
+
+      // Non-overlapping whole-second bucket peak (no sliding-window outlier hunting!)
+      tracker.secBucketMs += dt;
+      tracker.secBucketCount += n;
+      const bucketTarget = tracker.wholeBucketMs || 1000;
+      if (tracker.secBucketMs >= bucketTarget && tracker.secBucketCount >= 10) {
+        const hz = Math.round((tracker.secBucketCount * 1000) / tracker.secBucketMs);
+        if (hz > (tracker.wholeSecPeakHz || 0)) tracker.wholeSecPeakHz = hz;
+        tracker.secBucketMs = 0;
+        tracker.secBucketCount = 0;
+      }
+
+      // Enforce fixed time window (when windowMs > 0) and maxSamples safety cap in amortized O(1)
+      let h = tracker.head || 0;
+      const len = tracker.intervals.length;
+      while (
+        len - h > 1 &&
+        ((tracker.windowMs > 0 && tracker.windowSumMs - tracker.intervals[h] >= tracker.windowMs) ||
+          len - h > tracker.maxSamples)
+      ) {
+        tracker.windowSumMs -= tracker.intervals[h];
+        h++;
+      }
+      tracker.head = h;
+      if (h >= 4096 || (tracker.windowMs === 0 && h > 0 && len <= 4096)) {
+        tracker.intervals.splice(0, h);
+        tracker.counts.splice(0, h);
+        tracker.head = 0;
       }
     }
     tracker.lastTs = ts;
@@ -280,12 +337,18 @@ export function pushPollingEvents(tracker, events) {
 /**
  * Polling rate & inter-event jitter analysis from high-resolution inter-event intervals (ms).
  */
-export function analyzePollingSamples(intervalsMs, countsPerEvent = [], configuredDpi = 1600) {
-  const valid = (intervalsMs || []).filter(dt => Number.isFinite(dt) && dt > 0.04 && dt <= 25);
+export function analyzePollingSamples(
+  intervalsMs,
+  countsPerEvent = [],
+  configuredDpi = 1600,
+  {peakWindowMs = 100, wholeBucket = false} = {}
+) {
+  const valid = (intervalsMs || []).filter(dt => Number.isFinite(dt) && dt > 0 && dt <= 25);
   if (valid.length < 4) {
     return {
       ready: false,
       count: valid.length,
+      durationMs: 0,
       avgHz: 0,
       peakHz: 0,
       medianMs: 0,
@@ -307,22 +370,40 @@ export function analyzePollingSamples(intervalsMs, countsPerEvent = [], configur
   const absDevs = sorted.map(v => Math.abs(v - medianMs)).sort((a, b) => a - b);
   const madMs = n % 2 ? absDevs[(n - 1) >> 1] : (absDevs[(n >> 1) - 1] + absDevs[n >> 1]) / 2;
 
-  // Estimate peak sustained Hz from fastest >=100 ms sliding window (filters 1-2 ms OS HID flush bursts)
-  const minWinMs = 100;
+  const minWinMs = Math.max(50, Number(peakWindowMs) || 100);
   const minWinEvents = 10;
-  let bestWinAvg = avgMs;
-  let run = 0;
-  let left = 0;
-  for (let right = 0; right < valid.length; right++) {
-    run += valid[right];
-    while (left < right && (run - valid[left] >= minWinMs) && (right - left >= minWinEvents)) {
-      run -= valid[left++];
+  let peakHz = 0;
+  if (wholeBucket) {
+    // Disjoint non-overlapping whole-window buckets (e.g. 1000 ms) — no boundary outlier cherry-picking
+    let bTime = 0;
+    let bCount = 0;
+    for (let i = 0; i < valid.length; i++) {
+      bTime += valid[i];
+      bCount++;
+      if (bTime >= minWinMs && bCount >= minWinEvents) {
+        const hz = Math.round((bCount * 1000) / bTime);
+        if (hz > peakHz) peakHz = hz;
+        bTime = 0;
+        bCount = 0;
+      }
     }
-    const count = right - left + 1;
-    if (run >= minWinMs && count >= minWinEvents) {
-      const wAvg = run / count;
-      if (wAvg > 0.08 && wAvg < bestWinAvg) bestWinAvg = wAvg;
+  } else {
+    // Legacy sliding-window sustained peak
+    let bestWinAvg = avgMs;
+    let run = 0;
+    let left = 0;
+    for (let right = 0; right < valid.length; right++) {
+      run += valid[right];
+      while (left < right && (run - valid[left] >= minWinMs) && (right - left >= minWinEvents)) {
+        run -= valid[left++];
+      }
+      const count = right - left + 1;
+      if (run >= minWinMs && count >= minWinEvents) {
+        const wAvg = run / count;
+        if (wAvg > 0.08 && wAvg < bestWinAvg) bestWinAvg = wAvg;
+      }
     }
+    peakHz = Math.round(1000 / bestWinAvg);
   }
 
   let peakIps = 0;
@@ -356,8 +437,9 @@ export function analyzePollingSamples(intervalsMs, countsPerEvent = [], configur
   return {
     ready: true,
     count: n,
+    durationMs: Math.round(sum),
     avgHz: Math.round(1000 / avgMs),
-    peakHz: Math.round(1000 / bestWinAvg),
+    peakHz,
     medianMs: Number(medianMs.toFixed(3)),
     p95Ms: Number(p95Ms.toFixed(3)),
     p99Ms: Number(p99Ms.toFixed(3)),
