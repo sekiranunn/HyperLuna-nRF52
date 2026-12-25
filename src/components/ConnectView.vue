@@ -90,12 +90,6 @@ const orthoSrc = computed(() => (
                 :disabled="store.state.busy"
                 @click="store.connect('wired')"
               >{{ store.t('有线 USB') }}</button>
-              <button
-                class="sbtn-rule mode-btn"
-                type="button"
-                :disabled="store.state.busy"
-                @click="store.connect('wireless')"
-              >{{ store.t('2.4G 接收器') }}</button>
             </div>
 
             <p v-if="store.state.message" :class="['connect-msg', {error: store.state.hasError}]">

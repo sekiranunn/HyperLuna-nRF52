@@ -213,7 +213,6 @@ export const messages = [
   ['上报电平', 'Reported', '出力波形'],
   ['按下延迟', 'Click latency', '押下遅延'],
   ['有线 USB', 'Wired USB', '有線 USB'],
-  ['2.4G 接收器', '2.4G Receiver', '2.4G レシーバー'],
   ['2.4G 接收器无响应；如使用有线连接，请点击「有线 USB」选择鼠标', '2.4G receiver did not respond; if using a USB cable, click "Wired USB" to select the mouse.', '2.4G レシーバーが応答しません。有線接続の場合は「有線 USB」からマウスを選択してください。'],
   ['2.4G 频谱', '2.4G Spectrum', '2.4G スペクトラム'],
   ['2.4G 射频频谱', '2.4G RF Spectrum', '2.4G RF スペクトラム'],

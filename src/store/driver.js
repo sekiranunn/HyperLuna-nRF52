@@ -620,8 +620,8 @@ export function createDriverStore(definitions, {acquireDeviceLock, onError = () 
       await disconnect();
       return;
     }
-    const targetMode = mode === 'wired' || mode === 'wireless' ? mode : 'any';
-    const pids = targetMode === 'wired' ? [0x0032] : targetMode === 'wireless' ? [0x0033] : PIDS;
+    const targetMode = mode === 'wired' ? 'wired' : 'any';
+    const pids = targetMode === 'wired' ? [0x0032] : PIDS;
     await guard(async () => {
       if (!globalThis.navigator?.hid || !globalThis.isSecureContext) {
         throw Error('请在新版 Edge / Chrome 中通过 HTTPS 或 localhost 打开');
