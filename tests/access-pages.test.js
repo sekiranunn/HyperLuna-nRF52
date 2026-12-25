@@ -165,7 +165,7 @@ test('Pages artifact keeps standalone Vue 3 SPA and verified v2.0.0 firmware whi
 
   const catalogue = JSON.parse(readFileSync(new URL('firmware/catalogue.json', dist)));
   const ids = ['LUNA33_HYPERLUNA', 'stock'];
-  const rxIds = ['LUNA33_820_ABS_STREAM', 'LUNA33_AT405_HYPERLUNA', 'LUNA33_AT405_STOCK'];
+  const rxIds = ['LUNA33_820_ABS_STREAM', 'LUNA33_AT405_HYPERLUNA', 'LUNA33_820_STOCK', 'LUNA33_AT405_STOCK'];
   const allBins = [...ids, ...rxIds];
   assert.deepEqual(catalogue.images.map(image => image.id), ids);
   assert.deepEqual((catalogue.receiver_images || []).map(image => image.id), rxIds);
@@ -177,6 +177,7 @@ test('Pages artifact keeps standalone Vue 3 SPA and verified v2.0.0 firmware whi
     stock: '416f47366144d1773f37cc6b993f8f43332dba2746bc9cce13e732c038b93057',
     LUNA33_820_ABS_STREAM: '2650233d0f91c713a164bd984881a8545980d4b2910b601003d9f754de24b57a',
     LUNA33_AT405_HYPERLUNA: '8f6547ea274c99f11b09f22e2ec2cdcb9d6f99b82f4053ae2451949758122aae',
+    LUNA33_820_STOCK: '18e2c1046591574eb5ea9e2428d00ffe33b374cc219623ef9d99b37e3f2b4c14',
     LUNA33_AT405_STOCK: '1707688549aab4a78f5efa52ae16c302bbe5f7ee551c7bc2092072eac922daaf'
   };
   const db = catalogue.images[0];

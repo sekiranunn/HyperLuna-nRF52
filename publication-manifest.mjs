@@ -26,6 +26,19 @@ export const stockImage = {
   id: 'stock', name: '官方固件 0.26', file: 'stock.bin', bytes: 99008,
   sha256: '416f47366144d1773f37cc6b993f8f43332dba2746bc9cce13e732c038b93057'
 };
+export const receiverStockImage = {
+  id: 'LUNA33_820_STOCK',
+  name: '官方 820 固件 0.26',
+  file: 'LUNA33_820_STOCK.bin',
+  target: 'nRF52820',
+  dfu_target: 1,
+  base: '0x7000',
+  bytes: 28672,
+  sha256: '18e2c1046591574eb5ea9e2428d00ffe33b374cc219623ef9d99b37e3f2b4c14',
+  hardware_tested: true,
+  at405_modified: false,
+  protocol: 'STOCK_820_026'
+};
 export const at405StockImage = {
   id: 'LUNA33_AT405_STOCK',
   name: '官方 AT405 固件 0.26',
